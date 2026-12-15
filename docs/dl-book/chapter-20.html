@@ -1228,7 +1228,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           所以选模型时不要只看名字像不像“新一代”。更实用的判断是:<strong>这件事是要一次答得最稳,还是要大量、便宜、低延迟地完成?</strong> 前者偏向 Pro,后者偏向 Flash / Mini。它们的关系更像“同一车系的性能版和省油版”,不是“上一代车和下一代车”。
         </p>
 
-        <h3>为什么大版本非得“从头再来”?</h3>
+        <h3 data-level="optional">为什么大版本非得“从头再来”?</h3>
         <p>
           既然后训练那么省,为什么大版本不能在旧模型上“接着训”?因为一次真正的代际提升,往往<strong>三样东西同时变了</strong>,旧权重根本接不上:
         </p>
@@ -1360,7 +1360,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           这也是为什么高 effort 往往更强但更慢、更贵,而且不是所有问题都会明显受益。
         </p>
 
-        <h3>GRPO:不请“评论家”,让同一题的几个答案互相比</h3>
+        <h3 data-level="optional">GRPO:不请“评论家”,让同一题的几个答案互相比</h3>
         <p>
           上面说推理模型常用“可验证奖励”的强化学习来训。可如果直接套 RLHF 那套 PPO,会撞上一个很现实的问题:
           PPO 是 <a class="xref" href="chapter-12.html#actor-critic-演员出招评论家打分">Actor-Critic</a> 结构,除了要训的大模型(Actor),还得再养一个<strong>差不多一样大的价值网络(Critic)</strong>来估计“这个状态大概能拿几分”,好算出优势 <var>A</var> = <var>G</var> − <var>V</var>(<var>s</var>)。
@@ -1536,7 +1536,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           </p>
         </div>
 
-        <h3>反过来:文生图与文生视频(扩散模型)</h3>
+        <h3 data-level="optional">反过来:文生图与文生视频(扩散模型)</h3>
         <p>
           上面多模态讲的是“图/音进来 → 出文字”(理解)。反方向——<strong>“文字进来 → 出图/视频”(生成)</strong>——今天主流用的是另一套和“预测下一个 token”完全不同的技术:
           <span class="term">扩散模型(Diffusion Model)</span>。它是这几年最漂亮的想法之一,先把它单独讲透,再看文生图 / 文生视频怎么用它。
@@ -1715,7 +1715,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           </p>
         </div>
 
-        <h3>更省的架构、更强的“手脚”</h3>
+        <h3 data-level="optional">更省的架构、更强的“手脚”</h3>
         <ul>
           <li><strong>MoE(混合专家)</strong>:每次只激活一部分“专家”子网络,用更少的实际计算撑起更大的参数量(<a class="xref" href="chapter-21.html">第 21 章</a>细讲)。DeepSeek-V3 就是典型。</li>
           <li><strong>Agent(智能体)</strong>:让模型学会调用工具、上网、写代码、多步做事,从“会聊天”变成“能办事”(<a class="xref" href="chapter-22.html">第 22 章</a>细讲)。</li>

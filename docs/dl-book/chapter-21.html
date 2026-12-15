@@ -436,7 +436,7 @@ KV cache:
           而是推理服务为了成本和速度启用了更激进的低精度路径。
         </p>
 
-        <h3>④ 推测解码:草稿模型先猜,主模型再验</h3>
+        <h3 data-level="optional">④ 推测解码:草稿模型先猜,主模型再验</h3>
         <p>
           <span class="term">推测解码(speculative decoding)</span> 解决的是 decode 天生串行的问题。
           正常生成必须等主模型一步一步吐 token;推测解码则让一个更便宜的草稿器先猜一小串,
@@ -492,7 +492,7 @@ KV cache:
           <a class="xref" href="https://github.com/chenxuan520/deeplearning/blob/master/src/demo/inference_lab/README.md">运行说明与结果</a>可直接对照源码阅读。
         </p>
 
-        <h3>⑤ MTP:训练时多预测,推理时少等几步</h3>
+        <h3 data-level="optional">⑤ MTP:训练时多预测,推理时少等几步</h3>
         <p>
           <span class="term">MTP(Multi-Token Prediction,多 token 预测)</span> 横跨<strong>训练</strong>和<strong>推理</strong>两端:
           训练时让模型同时预测后面多个 token,推理时则可以把这些预测能力变成一段候选草稿。
@@ -1364,7 +1364,7 @@ out    = Σ scores[e] · FFN_e(h)  // ③ 用门控分加权 k 个输出, 不是
           <p class="calc-table__cap">所以“1M 上下文”是一套组合拳:<strong>顺序表示得了 + 少算或压缩状态 + 存得下 + 算得动 + 真训过</strong>,而不是把 full attention 的窗口数字改成 1000000。</p>
         </div>
 
-        <h3>KDA:把历史压进一块固定大小的“记忆板”</h3>
+        <h3 data-level="optional">KDA:把历史压进一块固定大小的“记忆板”</h3>
         <p>
           稀疏注意力仍然保留“当前 token 去找一部分历史 token”的框架,只是少找一些。
           <span class="term">KDA(Kimi Delta Attention)</span>走得更远:<strong>不再把所有历史 token 的 K/V 原样留给这一层查</strong>,
@@ -1506,7 +1506,7 @@ out    = Σ scores[e] · FFN_e(h)  // ③ 用门控分加权 k 个输出, 不是
           </table>
           <p class="calc-table__cap">KDA 不是“完全等价但更便宜的 softmax attention”。Kimi K3 的关键取舍正是让两者互补,而不是押注单一路线。</p>
         </div>
-        <h3>稀疏路线① 固定套路:按位置预先规定谁跟谁算</h3>
+        <h3 data-level="optional">稀疏路线① 固定套路:按位置预先规定谁跟谁算</h3>
         <ul>
           <li><strong>滑动窗口(局部注意力)</strong>:每个 token 只跟最近的 <var>w</var> 个邻居算(如某些模型 <var>w</var>=4096)。计算量从 <var>n</var>² 降到 <var>n</var>×<var>w</var>(线性)。别担心看不到远处:多层叠起来,感受野会像 CNN 一样<strong>层层扩大</strong>,远处信息仍能“一跳一跳”传过来。</li>
           <li><strong>全局 token</strong>:留几个“公共联络员”token,它们<strong>对所有人可见、也能看所有人</strong>,专门负责跨全局传信息(比如句首的特殊标记)。</li>
@@ -1562,7 +1562,7 @@ out    = Σ scores[e] · FFN_e(h)  // ③ 用门控分加权 k 个输出, 不是
           <p class="figure__cap">同一段 6 词序列(行 = 当前词,列 = 被看的词;只画下三角,因为 decoder 只能看前文)。稀疏,就是把大片格子“留白不算”。</p>
         </div>
 
-        <h3>稀疏路线② 动态挑选:让模型自己找“该聊的人”</h3>
+        <h3 data-level="optional">稀疏路线② 动态挑选:让模型自己找“该聊的人”</h3>
         <p>
           固定套路有个软肋:万一“该关注的词”恰好落在窗口之外呢?于是有了<strong>内容自适应</strong>的稀疏——
           不按位置死板划定,而是<strong>当场挑出最相关的那几个</strong>。做法通常是:先用一个<strong>廉价的打分器</strong>快速估一下
@@ -1579,7 +1579,7 @@ out    = Σ scores[e] · FFN_e(h)  // ③ 用门控分加权 k 个输出, 不是
           <var>k</var> 多半是配置,被选进来的 token / 压缩块才是每个 query 现场决定的。
         </p>
 
-        <h3>稀疏路线③ 闪电索引器:top-k 到底怎么选出来?</h3>
+        <h3 data-level="optional">稀疏路线③ 闪电索引器:top-k 到底怎么选出来?</h3>
         <p>
           不是人工写规则,也不是先把完整注意力算完再裁剪。论文里的做法是:索引器给“当前 query token”和每个“历史 token”
           算一个很便宜的索引分 <var>I</var>(<var>t</var>,<var>s</var>),再按这个分数排序取前 <var>k</var> 个。
@@ -1611,7 +1611,7 @@ out    = Σ scores[e] · FFN_e(h)  // ③ 用门控分加权 k 个输出, 不是
           避免索引器一开始就学歪。推理时才用它先粗筛,把非 top-k 位置遮掉,再让真正的 Q/K/V 注意力只在留下来的 token 上精算。
         </p>
 
-        <h3>稀疏路线④ 百万上下文怎么继续省?</h3>
+        <h3 data-level="optional">稀疏路线④ 百万上下文怎么继续省?</h3>
         <p>
           先别记名词。把 1M 上下文想成一本<strong>一百万页的书</strong>:模型每生成一个新 token,都要决定“该回头看哪些页”。
           真正的优化,不是假装能把整本书逐页重读,而是想办法<strong>少翻页、复用目录、把远处内容压成摘要</strong>。

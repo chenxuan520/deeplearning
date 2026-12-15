@@ -173,10 +173,12 @@
 
     assignHeadingIds(inner).forEach(function (entry) {
       var heading = entry.heading;
+      var isOptional = heading.getAttribute("data-level") === "optional";
       var li = el("li", heading.tagName === "H3" ? "book-rail__outline-item book-rail__outline-item--sub" : "book-rail__outline-item");
-      var a = el("a", "book-rail__outline-link");
+      var a = el("a", "book-rail__outline-link" + (isOptional ? " is-optional" : ""));
       a.href = "#" + entry.id;
       a.textContent = entry.text;
+      if (isOptional) a.title = "进阶选读,首遍可跳过";
       li.appendChild(a);
       list.appendChild(li);
       links.push({ link: a, heading: heading });

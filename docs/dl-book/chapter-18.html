@@ -136,7 +136,7 @@ attention_norm_.Forward(last_residual_1_, last_norm_1_);    <b class="cw-tag">3<
           </p>
         </div>
 
-        <h3>Attention Residuals:让深层按需回看浅层</h3>
+        <h3 data-level="optional">Attention Residuals:让深层按需回看浅层</h3>
         <p>
           普通残差每次只做 <code>上一层状态 + 本层增量</code>。网络堆深后,最早的 embedding、浅层特征和中层特征都被反复揉进
           最新的一份隐藏状态里;当前层虽然间接继承了它们,却不能直接说“这次我想多读浅层、少读中层”。
@@ -714,7 +714,7 @@ K = RotateByPosition(K, pos)
 score = Q * K^T / sqrt(head_dim)</code></pre>
         </figure>
 
-        <h3>RoPE 到底怎么“转”:为什么位置的影响只看相对距离</h3>
+        <h3 data-level="optional">RoPE 到底怎么“转”:为什么位置的影响只看相对距离</h3>
         <p>
           RoPE(Rotary Position Embedding,旋转位置编码)是现在 decoder-only 大模型(LLaMA、Qwen、GLM 等)几乎默认的写法。
           它<strong>不给词向量加任何位置向量</strong>,而是在 Q、K 进入点积之前,把它们“<strong>按位置转一个角度</strong>”。
@@ -1188,7 +1188,7 @@ score = Q * K^T / sqrt(head_dim)</code></pre>
           <p class="calc-table__cap">最关键的一点:从 embedding 往上,层和层之间传的几乎始终都是“整条序列当前的隐藏表示”。每一层都在<strong>改写同一份草稿</strong>,而不是把 token 变成别的奇怪对象。</p>
         </div>
 
-        <h3>带着数字走完前向:整矩阵 + 逐步手算</h3>
+        <h3 data-level="optional">带着数字走完前向:整矩阵 + 逐步手算</h3>
         <p>
           上表讲的是<strong>阶段语义</strong>。下面先给<strong>整矩阵形状链</strong>(每一步的矩阵乘与形状),
           再用<a class="xref" href="chapter-16.html#5-先把整条流水线走一遍喂它一句诗">第 16 章</a>那句诗的开头

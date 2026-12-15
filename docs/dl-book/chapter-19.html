@@ -253,7 +253,7 @@ logits = all_logits.back();                              <b class="cw-tag">1</b>
           若上下文超过 <code>max_context_size</code>,代码会<strong>只保留最近一段</strong>再前向,避免位置编码越界。
         </p>
 
-        <h3>4.4 每一步矩阵有多大:n=2 走一遍</h3>
+        <h3 data-level="optional">4.4 每一步矩阵有多大:n=2 走一遍</h3>
         <p>
           下面<strong>不用表格</strong>,就按你前向真实发生的顺序:每一步写出<strong>谁乘谁、乘完多大</strong>。
           例子:输入 <strong>2 个 token</strong>(「床」「前」),每个 token <strong>4 个数</strong>(<code>d=4</code>),词表 <strong>5 个字</strong>(<code>V=5</code>),FFN 中间 <strong>8 维</strong>(<code>f=8</code>),只算 <strong>1 层</strong> Block。
@@ -376,7 +376,7 @@ softmax       →  5 个概率, 挑最大的当下一个字
 
 注意力是 n×n, 句子一长按 n² 涨 → 长上下文吃算力(第 21 章)</code></pre>
 
-        <h3>4.5 反向:LM Head 的梯度往哪流</h3>
+        <h3 data-level="optional">4.5 反向:LM Head 的梯度往哪流</h3>
         <p>
           训练时,softmax + 交叉熵对 logits 的梯度仍是 <code>probs − one-hot(答案)</code>(<a class="xref" href="chapter-06.html">第 6 章</a>)。
           这条梯度会<strong>同时更新 LM Head 和前面的 Transformer</strong>:
@@ -747,7 +747,7 @@ for (int i = 0; i &lt; generate_num; i++) {
           </p>
         </div>
 
-        <h3>9.4 跨层 KV 共享:几层共用一份历史</h3>
+        <h3 data-level="optional">9.4 跨层 KV 共享:几层共用一份历史</h3>
         <p>
           上面是<strong>下一步复用上一步</strong>的缓存。还可以沿另一维省:
           <span class="term">跨层 KV 共享</span>让若干层读取同一来源产生的 K/V。

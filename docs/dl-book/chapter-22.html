@@ -663,7 +663,7 @@
           会管理上下文的 Agent,才能在很长的任务里保持方向感。
         </p>
 
-        <h3>2.7 MCP:工具和数据源的标准上下文接口</h3>
+        <h3 data-level="optional">2.7 MCP:工具和数据源的标准上下文接口</h3>
         <p>
           Agent 要调用各种外部工具和数据源,如果每接一个都要定制一套对接,就太乱了。
           <span class="pill">MCP 模型上下文协议</span>由 Anthropic 提出,给“Agent ↔ 外部工具/数据源”定义了一套<strong>标准插头</strong>:
@@ -826,7 +826,7 @@
           </p>
         </div>
 
-        <h3>3.2 长任务 Harness:Planner、Generator、Evaluator</h3>
+        <h3 data-level="optional">3.2 长任务 Harness:Planner、Generator、Evaluator</h3>
         <p>
           Anthropic 在长时间应用开发实验里,把单个“全能 Agent”拆成三个角色:
         </p>
@@ -865,7 +865,7 @@
           而是<strong>哪些任务能隔离并行,哪些依赖必须先合并验证</strong>。
         </p>
 
-        <h3>3.3 Harness 里的确定性护栏</h3>
+        <h3 data-level="optional">3.3 Harness 里的确定性护栏</h3>
         <p>
           Harness 还要处理模型不擅长但工程系统很擅长的事:确定性约束。比如 OpenAI 的 Harness Engineering 讨论里,
           他们让 Codex 从空仓库开始生成应用逻辑、测试、CI、文档、可观测性和内部工具;人的主要工作从“写代码”转成

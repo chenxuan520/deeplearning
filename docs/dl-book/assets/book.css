@@ -339,6 +339,23 @@ a:hover {
   color: var(--text);
 }
 
+.chapter h2[data-level="optional"]::after,
+.chapter h3[data-level="optional"]::after {
+  content: "选读";
+  display: inline-block;
+  margin-left: 0.55rem;
+  padding: 0.06rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid rgba(149, 176, 227, 0.28);
+  background: rgba(149, 176, 227, 0.07);
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  vertical-align: 0.16em;
+}
+
 .chapter h4 {
   font-size: 1.08rem;
   margin: 1.6rem 0 0.6rem;
@@ -888,6 +905,27 @@ details[open] .quiz__q::after {
 
 .book-rail__outline-item--sub .book-rail__outline-link.is-current {
   color: var(--text);
+}
+
+.book-rail__outline-link.is-optional {
+  opacity: 0.78;
+}
+
+.book-rail__outline-link.is-optional:hover,
+.book-rail__outline-link.is-optional.is-current {
+  opacity: 1;
+}
+
+.book-rail__outline-link.is-optional::after {
+  content: "选读";
+  margin-left: 0.4rem;
+  padding: 0.02rem 0.34rem;
+  border-radius: 999px;
+  border: 1px solid rgba(149, 176, 227, 0.24);
+  color: var(--text-dim);
+  font-size: 0.66rem;
+  line-height: 1.4;
+  vertical-align: 0.06em;
 }
 
 .book-rail__empty {
