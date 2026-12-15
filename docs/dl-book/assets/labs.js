@@ -10,6 +10,11 @@
 (function () {
   "use strict";
 
+  var USE_CN_MODELS = typeof location !== "undefined" &&
+    (/(^|\.)androidftp\.top$/i.test(location.hostname) || /\.edgeone\.cool$/i.test(location.hostname));
+  var AZ_MODEL_BASE = USE_CN_MODELS ? "https://models.androidftp.top/azgomoku" : "https://azgomoku.011203.xyz";
+  var SANGUO_WEIGHTS_BASE = USE_CN_MODELS ? "https://models.androidftp.top/sanguo-mini-lm" : "https://minilm.011203.xyz";
+
   /* ===================== 共享数据 ===================== */
   var attentionTokens = ["The", "curious", "robot", "studied", "attention"];
   var tokenVectors = {
@@ -1776,11 +1781,11 @@
       if (loadingPromises[variant]) return loadingPromises[variant];
       var basePath = variant === "sft" ? "/sft" : "";
       loadingPromises[variant] = Promise.all([
-        fetch(API + basePath + "/manifest.json").then(function (r) {
+        fetch(SANGUO_WEIGHTS_BASE + basePath + "/manifest.json").then(function (r) {
           if (!r.ok) throw new Error("HTTP " + r.status);
           return r.json();
         }),
-        fetch(API + basePath + "/weights.bin").then(function (r) {
+        fetch(SANGUO_WEIGHTS_BASE + basePath + "/weights.bin").then(function (r) {
           if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
           var total = +r.headers.get("content-length") || 0;
           var reader = r.body.getReader();
@@ -1996,9 +2001,9 @@
       ui.out.firstChild.remove();
       ui.meta.textContent = "";
       setBusy(true);
-      // 权重还没下完先用在线接口,下完之后固定走本地
+      // 权重还没下完先用在线接口,下完之后固定走本地;国内镜像站直接走本地权重避免连 CF 超时
       var variant = mode === "qa" ? "sft" : "";
-      if (localModels[variant]) {
+      if (localModels[variant] || USE_CN_MODELS) {
         localGenerate(function () { setBusy(false); abort = null; });
       } else {
         tryApiGenerate(function () { setBusy(false); abort = null; });
@@ -2377,11 +2382,11 @@
 
   var AZ_GOMOKU_ENGINES = [
     {
-      src: "https://azgomoku.011203.xyz/alphazero-gomoku-v2-8ec18530.js",
+      src: AZ_MODEL_BASE + "/alphazero-gomoku-v2-8ec18530.js",
       integrity: "sha256-jsGFMNbdfMBKRCQY/pdz2wCqF/CKyDLLZnyjaSkI1A4="
     },
     {
-      src: "https://azgomoku.011203.xyz/alphazero-gomoku-3412a43b.js",
+      src: AZ_MODEL_BASE + "/alphazero-gomoku-3412a43b.js",
       integrity: "sha256-NBKkOwGw0Dp9+pEkULwVtZtrndCIF8ygbg8Hqhl5MjY="
     }
   ];
@@ -2783,7 +2788,7 @@
       // champion.  Bust its short HTTP cache so a newly published model is
       // picked up immediately; the referenced weight itself is content-
       // addressed and remains safely immutable.
-      return AZ.load("https://azgomoku.011203.xyz/channels/stable.json?cb=" + Date.now());
+      return AZ.load(AZ_MODEL_BASE + "/channels/stable.json?cb=" + Date.now());
     }).then(function (loaded) {
       model = loaded;
       searchSession = new AZ.SearchSession({ maxNodes: 12000, maxEdges: 250000 });
@@ -2802,6 +2807,421 @@
     });
   }
 
+  /* ===================== 顿悟现象实验台 (第 30 章) ===================== */
+  function initGrokkingDemo(root) {
+    var P = 17, H = 64, SPLIT = 0.55, LR = 0.008, MAX_STEPS = 2000, CHUNK = 25;
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <label>weight decay (权重衰减 λ)<input type="range" min="0" max="2.0" step="0.2" value="1.2" data-gk="wd" /><span class="lab__value" data-gk-read="wd">1.2</span></label>' +
+      '    <div class="lab__btns">' +
+      '      <button type="button" class="button button--primary" data-gk-act="toggle">开始训练</button>' +
+      '      <button type="button" class="button button--ghost" data-gk-act="finish">直接跑完</button>' +
+      '      <button type="button" class="button button--ghost" data-gk-act="ungrok" title="把训练集砍到 14% 并加大权重衰减继续训,演示 DeepMind 反顿悟">砍题续训(反顿悟)</button>' +
+      '      <button type="button" class="button button--ghost" data-gk-act="reset">重置</button>' +
+      '    </div>' +
+      '    <p class="explain" data-gk-status></p>' +
+      '    <hr style="border:none;border-top:1px solid var(--line);margin:0.8rem 0" />' +
+      '    <p class="explain" style="margin-bottom:0.45rem"><strong>抽查一道题: (a + b) mod 17</strong></p>' +
+      '    <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">' +
+      '      <label style="flex:1;min-width:4.5rem">a<input type="number" min="0" max="16" value="5" data-gk="a" style="width:100%;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:rgba(255,255,255,0.06);color:var(--text);font:inherit" /></label>' +
+      '      <label style="flex:1;min-width:4.5rem">b<input type="number" min="0" max="16" value="14" data-gk="b" style="width:100%;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:rgba(255,255,255,0.06);color:var(--text);font:inherit" /></label>' +
+      '    </div>' +
+      '    <p class="explain" data-gk-probe style="margin-top:0.45rem"></p>' +
+      '    <label style="margin-top:0.6rem">查看隐藏神经元 #<span data-gk-read="neuron">0</span><input type="range" min="0" max="63" step="1" value="0" data-gk="neuron" /></label>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0">训练 / 测试准确率与权重范数 (a + b mod 17)</h3>' +
+      '      <div data-gk-curve></div>' +
+      '      <p class="explain" data-gk-wave-cap style="margin-top:0.75rem"></p>' +
+      '      <div data-gk-wave></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var pairs = [];
+    for (var a = 0; a < P; a++) {
+      for (var b = 0; b < P; b++) pairs.push([a, b, (a + b) % P]);
+    }
+    var seed = 7;
+    function rnd() {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    for (var i = pairs.length - 1; i > 0; i--) {
+      var j = Math.floor(rnd() * (i + 1));
+      var tmp = pairs[i]; pairs[i] = pairs[j]; pairs[j] = tmp;
+    }
+    var nTrain = Math.floor(pairs.length * SPLIT);
+    var fullTrainSet = pairs.slice(0, nTrain);
+    var fullTestSet = pairs.slice(nTrain);
+    var trainSet = fullTrainSet;
+    var testSet = fullTestSet;
+    var trainLookup = {};
+    function rebuildLookup(ds) {
+      trainLookup = {};
+      for (var ti = 0; ti < ds.length; ti++) {
+        trainLookup[ds[ti][0] + "," + ds[ti][1]] = true;
+      }
+    }
+    rebuildLookup(trainSet);
+
+    var state = {
+      wd: 1.2,
+      a: 5,
+      b: 14,
+      neuron: 0,
+      step: 0,
+      maxSteps: MAX_STEPS,
+      ungrokked: false,
+      running: false,
+      rafId: 0,
+      history: []
+    };
+
+    var W_a, W_b, W_out, mA, vA, mB, vB, mO, vO, gA, gB, gO;
+    var zBuf = new Float64Array(H);
+    var hBuf = new Float64Array(H);
+    var logits = new Float64Array(P);
+
+    function resetModel() {
+      if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = 0; }
+      state.running = false;
+      state.step = 0;
+      state.maxSteps = MAX_STEPS;
+      state.ungrokked = false;
+      trainSet = fullTrainSet;
+      testSet = fullTestSet;
+      rebuildLookup(trainSet);
+      state.history = [];
+      var s = 7;
+      function rInit() {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return (s / 4294967296) * 2 - 1;
+      }
+      W_a = new Float64Array(P * H);
+      W_b = new Float64Array(P * H);
+      W_out = new Float64Array(H * P);
+      for (var k = 0; k < W_a.length; k++) W_a[k] = rInit() * 0.3;
+      for (var k2 = 0; k2 < W_b.length; k2++) W_b[k2] = rInit() * 0.3;
+      for (var k3 = 0; k3 < W_out.length; k3++) W_out[k3] = rInit() * 0.15;
+      mA = new Float64Array(W_a.length); vA = new Float64Array(W_a.length);
+      mB = new Float64Array(W_b.length); vB = new Float64Array(W_b.length);
+      mO = new Float64Array(W_out.length); vO = new Float64Array(W_out.length);
+      gA = new Float64Array(W_a.length); gB = new Float64Array(W_b.length); gO = new Float64Array(W_out.length);
+      recordPoint();
+      render();
+    }
+
+    function evalAcc(ds) {
+      var ok = 0;
+      for (var n = 0; n < ds.length; n++) {
+        var pa = ds[n][0], pb = ds[n][1], py = ds[n][2];
+        var ao = pa * H, bo = pb * H;
+        for (var h = 0; h < H; h++) {
+          var z = W_a[ao + h] + W_b[bo + h];
+          hBuf[h] = z * z;
+        }
+        var bestC = 0, bestV = -1e9;
+        for (var c = 0; c < P; c++) {
+          var sum = 0, co = c * H;
+          for (var h2 = 0; h2 < H; h2++) sum += W_out[co + h2] * hBuf[h2];
+          if (sum > bestV) { bestV = sum; bestC = c; }
+        }
+        if (bestC === py) ok++;
+      }
+      return ok / ds.length;
+    }
+
+    function calcL2() {
+      var n2 = 0;
+      for (var i = 0; i < W_a.length; i++) n2 += W_a[i] * W_a[i];
+      for (var i2 = 0; i2 < W_b.length; i2++) n2 += W_b[i2] * W_b[i2];
+      for (var i3 = 0; i3 < W_out.length; i3++) n2 += W_out[i3] * W_out[i3];
+      return Math.sqrt(n2);
+    }
+
+    function recordPoint() {
+      state.history.push({
+        step: state.step,
+        tr: evalAcc(trainSet),
+        te: evalAcc(testSet),
+        l2: calcL2()
+      });
+    }
+
+    function trainOneStep(wdOverride) {
+      state.step += 1;
+      var dsLen = trainSet.length;
+      gA.fill(0); gB.fill(0); gO.fill(0);
+      for (var n = 0; n < dsLen; n++) {
+        var pa = trainSet[n][0], pb = trainSet[n][1], py = trainSet[n][2];
+        var ao = pa * H, bo = pb * H;
+        for (var h = 0; h < H; h++) {
+          var z = W_a[ao + h] + W_b[bo + h];
+          zBuf[h] = z;
+          hBuf[h] = z * z;
+        }
+        var mx = -1e9;
+        for (var c = 0; c < P; c++) {
+          var s = 0, co = c * H;
+          for (var h2 = 0; h2 < H; h2++) s += W_out[co + h2] * hBuf[h2];
+          logits[c] = s;
+          if (s > mx) mx = s;
+        }
+        var sum = 0;
+        for (var c2 = 0; c2 < P; c2++) { logits[c2] = Math.exp(logits[c2] - mx); sum += logits[c2]; }
+        for (var c3 = 0; c3 < P; c3++) logits[c3] /= sum;
+        logits[py] -= 1;
+        for (var h3 = 0; h3 < H; h3++) {
+          var dh = 0, hv = hBuf[h3], zv = zBuf[h3];
+          for (var c4 = 0; c4 < P; c4++) {
+            var dl = logits[c4] / dsLen;
+            gO[c4 * H + h3] += dl * hv;
+            dh += dl * W_out[c4 * H + h3];
+          }
+          var dz = dh * 2 * zv;
+          gA[ao + h3] += dz;
+          gB[bo + h3] += dz;
+        }
+      }
+      var bc1 = 1 - Math.pow(0.9, state.step);
+      var bc2 = 1 - Math.pow(0.98, state.step);
+      var wdUse = wdOverride != null ? wdOverride : state.wd;
+      var decay = 1 - LR * wdUse;
+      var mats = [[W_a, gA, mA, vA], [W_b, gB, mB, vB], [W_out, gO, mO, vO]];
+      for (var m = 0; m < mats.length; m++) {
+        var W = mats[m][0], G = mats[m][1], M = mats[m][2], V = mats[m][3];
+        for (var k = 0; k < W.length; k++) {
+          var g = G[k];
+          M[k] = 0.9 * M[k] + 0.1 * g;
+          V[k] = 0.98 * V[k] + 0.02 * g * g;
+          W[k] = W[k] * decay - LR * (M[k] / bc1) / (Math.sqrt(V[k] / bc2) + 1e-8);
+        }
+      }
+    }
+
+    function topFreqOf(h) {
+      var bestK = 1, bestMag = 0, secondMag = 0;
+      for (var k = 1; k <= (P - 1) / 2; k++) {
+        var re = 0, im = 0;
+        for (var x = 0; x < P; x++) {
+          var th = (2 * Math.PI * k * x) / P;
+          var val = W_a[x * H + h];
+          re += val * Math.cos(th);
+          im += val * Math.sin(th);
+        }
+        var mag = Math.sqrt(re * re + im * im);
+        if (mag > bestMag) { secondMag = bestMag; bestMag = mag; bestK = k; }
+        else if (mag > secondMag) { secondMag = mag; }
+      }
+      return { k: bestK, ratio: secondMag > 1e-6 ? bestMag / secondMag : 1 };
+    }
+
+    function predictPair(pa, pb) {
+      var ao = pa * H, bo = pb * H;
+      for (var h = 0; h < H; h++) {
+        var z = W_a[ao + h] + W_b[bo + h];
+        hBuf[h] = z * z;
+      }
+      var mx = -1e9;
+      for (var c = 0; c < P; c++) {
+        var s = 0, co = c * H;
+        for (var h2 = 0; h2 < H; h2++) s += W_out[co + h2] * hBuf[h2];
+        logits[c] = s;
+        if (s > mx) mx = s;
+      }
+      var sum = 0, bestC = 0, bestV = -1e9;
+      for (var c2 = 0; c2 < P; c2++) {
+        logits[c2] = Math.exp(logits[c2] - mx);
+        sum += logits[c2];
+        if (logits[c2] > bestV) { bestV = logits[c2]; bestC = c2; }
+      }
+      return { pred: bestC, prob: bestV / sum };
+    }
+
+    function render() {
+      root.querySelector('[data-gk-read="wd"]').textContent = state.wd.toFixed(1);
+      root.querySelector('[data-gk-read="neuron"]').textContent = String(state.neuron);
+      var toggleBtn = root.querySelector('[data-gk-act="toggle"]');
+      toggleBtn.textContent = state.running ? "暂停" : (state.step >= state.maxSteps ? "已跑完" : (state.step > 0 ? "继续训练" : "开始训练"));
+
+      var last = state.history[state.history.length - 1] || { step: 0, tr: 0, te: 0, l2: 0 };
+      root.querySelector("[data-gk-status]").textContent =
+        "step " + last.step + " / " + state.maxSteps +
+        " · 训练 " + Math.round(last.tr * 100) + "% · 测试 " + Math.round(last.te * 100) +
+        "% · 权重 L2 = " + last.l2.toFixed(1) + (state.ungrokked ? " (已砍题至 14%)" : "");
+
+      var ans = (state.a + state.b) % P;
+      var inTrain = !!trainLookup[state.a + "," + state.b];
+      var res = predictPair(state.a, state.b);
+      root.querySelector("[data-gk-probe]").innerHTML =
+        "(" + state.a + " + " + state.b + ") mod 17 = <strong>" + ans + "</strong> · " +
+        (inTrain ? "属于训练集" : "属于<strong>未见测试集</strong>") + "<br />模型预测: <strong>" +
+        res.pred + "</strong> (概率 " + Math.round(res.prob * 100) + "%) " +
+        (res.pred === ans ? "✓ 答对" : "✕ 答错");
+
+      // Plot training / test curves + normalized L2
+      var W = 520, CH = 224, padL = 36, padR = 16, padT = 30, padB = 26;
+      function PX(s) { return padL + (s / state.maxSteps) * (W - padL - padR); }
+      function PY(y) { return padT + (1 - y) * (CH - padT - padB); }
+      var maxL2 = 35;
+      for (var i = 0; i < state.history.length; i++) {
+        if (state.history[i].l2 > maxL2) maxL2 = state.history[i].l2;
+      }
+      var ptsTr = [], ptsTe = [], ptsL2 = [];
+      for (var i2 = 0; i2 < state.history.length; i2++) {
+        var pt = state.history[i2];
+        var xx = PX(pt.step).toFixed(1);
+        ptsTr.push(xx + "," + PY(pt.tr).toFixed(1));
+        ptsTe.push(xx + "," + PY(pt.te).toFixed(1));
+        ptsL2.push(xx + "," + PY(Math.min(1, pt.l2 / (maxL2 * 1.05))).toFixed(1));
+      }
+      var curveSvg =
+        '<svg viewBox="0 0 ' + W + ' ' + CH + '" role="img" aria-label="顿悟训练曲线" style="width:100%;height:auto;display:block">' +
+        '<text x="' + padL + '" y="14" fill="#8ef0d1" font-size="10">■ 训练准确率</text>' +
+        '<text x="' + (padL + 92) + '" y="14" fill="#ffcf72" font-size="10">■ 测试准确率</text>' +
+        '<text x="' + (padL + 184) + '" y="14" fill="#8b7bff" font-size="10">┈ 权重 L2 范数</text>' +
+        '<line x1="' + padL + '" y1="' + PY(0) + '" x2="' + (W - padR) + '" y2="' + PY(0) + '" stroke="#46587a" stroke-width="1"/>' +
+        '<line x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + PY(0) + '" stroke="#46587a" stroke-width="1"/>' +
+        '<text x="' + (padL - 4) + '" y="' + (padT + 4) + '" text-anchor="end" fill="#8499bd" font-size="9">100%</text>' +
+        '<text x="' + (padL - 4) + '" y="' + PY(0) + '" text-anchor="end" fill="#8499bd" font-size="9">0%</text>' +
+        '<text x="' + (W - padR) + '" y="' + (CH - 6) + '" text-anchor="end" fill="#8499bd" font-size="9">步数 → ' + state.maxSteps + '</text>' +
+        (state.ungrokked ? '<line x1="' + PX(MAX_STEPS).toFixed(1) + '" y1="' + padT + '" x2="' + PX(MAX_STEPS).toFixed(1) + '" y2="' + PY(0) + '" stroke="#ff8fa3" stroke-width="1.2" stroke-dasharray="3 3"/><text x="' + (PX(MAX_STEPS) + 4).toFixed(1) + '" y="' + (padT + 12) + '" fill="#ff8fa3" font-size="9">砍小训练集</text>' : '') +
+        '<polyline points="' + ptsL2.join(" ") + '" fill="none" stroke="#8b7bff" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.9"/>' +
+        '<polyline points="' + ptsTr.join(" ") + '" fill="none" stroke="#8ef0d1" stroke-width="2.4"/>' +
+        '<polyline points="' + ptsTe.join(" ") + '" fill="none" stroke="#ffcf72" stroke-width="2.6"/>' +
+        '</svg>';
+      root.querySelector("[data-gk-curve]").innerHTML = curveSvg;
+
+      // Plot hidden neuron weights across inputs 0..16
+      var nh = state.neuron;
+      var spec = topFreqOf(nh);
+      root.querySelector("[data-gk-wave-cap]").innerHTML =
+        "神经元 #" + nh + " 对输入 0~16 的权重曲线 · 主频率 k=" + spec.k +
+        " (纯度比 " + spec.ratio.toFixed(1) + "×)" +
+        (spec.ratio >= 2.2 ? " — <strong>已长出正弦波电路!</strong>" : " — 尚接近随机/记忆态");
+
+      var WH = 128, wPadL = 32, wPadR = 14, wPadT = 12, wPadB = 22;
+      var maxAbs = 0.4;
+      for (var x = 0; x < P; x++) {
+        maxAbs = Math.max(maxAbs, Math.abs(W_a[x * H + nh]), Math.abs(W_b[x * H + nh]));
+      }
+      function WX(x) { return wPadL + (x / (P - 1)) * (W - wPadL - wPadR); }
+      function WY(v) { return wPadT + ((maxAbs - v) / (2 * maxAbs)) * (WH - wPadT - wPadB); }
+      var ptsWa = [], ptsWb = [], dotsWa = "";
+      for (var x2 = 0; x2 < P; x2++) {
+        var va = W_a[x2 * H + nh], vb = W_b[x2 * H + nh];
+        var xx2 = WX(x2).toFixed(1), ya = WY(va).toFixed(1), yb = WY(vb).toFixed(1);
+        ptsWa.push(xx2 + "," + ya);
+        ptsWb.push(xx2 + "," + yb);
+        dotsWa += '<circle cx="' + xx2 + '" cy="' + ya + '" r="2.8" fill="#6ac3ff"/>';
+      }
+      var waveSvg =
+        '<svg viewBox="0 0 ' + W + ' ' + WH + '" role="img" aria-label="隐藏神经元权重波形" style="width:100%;height:auto;display:block">' +
+        '<line x1="' + wPadL + '" y1="' + WY(0).toFixed(1) + '" x2="' + (W - wPadR) + '" y2="' + WY(0).toFixed(1) + '" stroke="#46587a" stroke-width="1"/>' +
+        '<polyline points="' + ptsWb.join(" ") + '" fill="none" stroke="#8ef0d1" stroke-width="1.6" stroke-dasharray="3 3" opacity="0.75"/>' +
+        '<polyline points="' + ptsWa.join(" ") + '" fill="none" stroke="#6ac3ff" stroke-width="2.2"/>' +
+        dotsWa +
+        '<text x="' + wPadL + '" y="' + (WH - 5) + '" fill="#8499bd" font-size="9">输入数字 0 … 16 (实线 W_a / 虚线 W_b)</text>' +
+        '</svg>';
+      root.querySelector("[data-gk-wave]").innerHTML = waveSvg;
+    }
+
+    function tick() {
+      if (!state.running) return;
+      for (var c = 0; c < CHUNK && state.step < state.maxSteps; c++) {
+        trainOneStep(state.ungrokked ? Math.max(2.0, state.wd) : null);
+      }
+      recordPoint();
+      if (state.step >= state.maxSteps) {
+        state.running = false;
+        state.rafId = 0;
+        if (!state.ungrokked && state.neuron === 0) {
+          var bestH = 0, bestR = 0;
+          for (var h = 0; h < H; h++) {
+            var sp = topFreqOf(h);
+            if (sp.ratio > bestR) { bestR = sp.ratio; bestH = h; }
+          }
+          state.neuron = bestH;
+          root.querySelector('[data-gk="neuron"]').value = String(bestH);
+        }
+        render();
+        return;
+      }
+      render();
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    root.querySelector('[data-gk="wd"]').addEventListener("input", function () {
+      state.wd = parseFloat(this.value);
+      root.querySelector('[data-gk-read="wd"]').textContent = state.wd.toFixed(1);
+    });
+    root.querySelector('[data-gk="neuron"]').addEventListener("input", function () {
+      state.neuron = parseInt(this.value, 10) || 0;
+      render();
+    });
+    ['a', 'b'].forEach(function (k) {
+      root.querySelector('[data-gk="' + k + '"]').addEventListener("input", function () {
+        var v = parseInt(this.value, 10);
+        if (isNaN(v)) v = 0;
+        state[k] = Math.max(0, Math.min(P - 1, v));
+        render();
+      });
+    });
+    root.querySelectorAll("[data-gk-act]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var act = btn.getAttribute("data-gk-act");
+        if (act === "reset") {
+          resetModel();
+        } else if (act === "toggle") {
+          if (state.step >= state.maxSteps) return;
+          state.running = !state.running;
+          render();
+          if (state.running) state.rafId = requestAnimationFrame(tick);
+        } else if (act === "finish") {
+          if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = 0; }
+          state.running = false;
+          while (state.step < state.maxSteps) {
+            for (var c = 0; c < 50 && state.step < state.maxSteps; c++) {
+              trainOneStep(state.ungrokked ? Math.max(2.0, state.wd) : null);
+            }
+            recordPoint();
+          }
+          var bestH = 0, bestR = 0;
+          for (var h = 0; h < H; h++) {
+            var sp = topFreqOf(h);
+            if (sp.ratio > bestR) { bestR = sp.ratio; bestH = h; }
+          }
+          state.neuron = bestH;
+          root.querySelector('[data-gk="neuron"]').value = String(bestH);
+          render();
+        } else if (act === "ungrok") {
+          if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = 0; }
+          state.running = false;
+          // Ensure grokked to 2000 first if not yet there
+          while (state.step < MAX_STEPS) {
+            for (var c2 = 0; c2 < 50 && state.step < MAX_STEPS; c2++) trainOneStep();
+            recordPoint();
+          }
+          state.ungrokked = true;
+          state.maxSteps = MAX_STEPS + 1600;
+          trainSet = pairs.slice(0, 40);
+          testSet = pairs.slice(40);
+          rebuildLookup(trainSet);
+          while (state.step < state.maxSteps) {
+            for (var c3 = 0; c3 < 40 && state.step < state.maxSteps; c3++) trainOneStep(Math.max(2.0, state.wd));
+            recordPoint();
+          }
+          render();
+        }
+      });
+    });
+
+    resetModel();
+  }
+
   /* ===================== 自动挂载 ===================== */
   var INITS = {
     neuron: initNeuron,
@@ -2816,10 +3236,16 @@
     "mnist-demo": initMnistDemo,
     "tictactoe-demo": initTictactoeDemo,
     "sanguo-mini-lm": initSanguoMiniLm,
-    "alphazero-gomoku": initAlphaZeroGomoku
+    "alphazero-gomoku": initAlphaZeroGomoku,
+    "grokking-demo": initGrokkingDemo
   };
 
   function mountAll() {
+    if (USE_CN_MODELS) {
+      document.querySelectorAll('img[src^="https://azgomoku.011203.xyz/"]').forEach(function (img) {
+        img.src = img.src.replace("https://azgomoku.011203.xyz", AZ_MODEL_BASE);
+      });
+    }
     document.querySelectorAll("[data-lab]").forEach(function (root) {
       var type = root.getAttribute("data-lab");
       if (INITS[type] && !root.dataset.labMounted) {

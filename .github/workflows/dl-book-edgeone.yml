@@ -1,0 +1,79 @@
+name: Deploy DL Book (EdgeOne)
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "docs/dl-book/**"
+      - ".github/workflows/dl-book-edgeone.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dl-book-edgeone
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install build tools
+        run: |
+          retry() {
+            local max=3
+            local attempt=1
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in 10s..."
+              attempt=$((attempt + 1))
+              sleep 10
+            done
+          }
+          retry sudo apt-get update
+          retry sudo apt-get install -y build-essential cmake wget
+
+      - name: Restore MNIST demo model cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            src/demo/mnist/mnist/demo.v2.param
+            src/demo/mnist/mnist/demo.param
+          key: ${{ runner.os }}-dl-book-mnist-demo-param-v3
+
+      - name: Generate demo assets
+        run: docs/dl-book/tools/build_demo_assets.sh
+
+      - name: Install EdgeOne CLI
+        run: npm install -g edgeone@latest
+
+      - name: Deploy to EdgeOne Makers (China Mainland)
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+          EDGEONE_PAGES_API_REGION: china
+          EDGEONE_PAGES_ZONE_ID: zone-3yllcgojtew2
+        run: |
+          if [ -z "$EDGEONE_API_TOKEN" ]; then
+            echo "::error::Missing repository secret EDGEONE_API_TOKEN"
+            exit 1
+          fi
+          edgeone makers deploy ./docs/dl-book \
+            -n deeplearning \
+            -a chinese-mainland \
+            -e production \
+            -t "$EDGEONE_API_TOKEN" \
+            --json

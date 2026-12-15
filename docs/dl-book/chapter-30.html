@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>第 30 章 · 打开黑盒:模型内部发生了什么 | 从神经元到大模型</title>
+    <meta
+      name="description"
+      content="番外:为什么预测下一个 token 会长出世界模型?拆解顿悟(Grokking)与反顿悟的动力学、傅里叶时钟与诱导头电路、残差流、特征叠加、稀疏自编码器与因果干预。"
+    />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="从神经元到大模型" />
+    <meta property="og:title" content="第 30 章 · 打开黑盒:模型内部发生了什么" />
+    <meta
+      property="og:description"
+      content="番外:为什么预测下一个 token 会长出世界模型?拆解顿悟(Grokking)与反顿悟的动力学、傅里叶时钟与诱导头电路、残差流、特征叠加、稀疏自编码器与因果干预。"
+    />
+    <meta property="og:url" content="https://deeplearning.011203.xyz/chapter-30.html" />
+    <meta property="og:image" content="https://deeplearning.011203.xyz/assets/book-cover-wide.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="assets/favicon.svg" />
+    <link rel="stylesheet" href="assets/book.css" />
+    <link rel="stylesheet" href="assets/diagrams.css" />
+  </head>
+  <body data-chapter="30">
+    <main class="chapter">
+      <div class="chapter__inner">
+        <p class="chapter__eyebrow">第 30 章 · 番外</p>
+        <h1>打开黑盒:模型内部发生了什么</h1>
+
+        <p class="lead">
+          前面二十多章,我们一直在解决“怎么搭、怎么训”。合上主线,还有一个最深的问题悬在半空:
+          训练目标只是朴素到不能再朴素的“预测下一个 token 的概率”,为什么把一堆浮点数调好之后,
+          模型居然会推理、能写代码、甚至在内部画出棋盘与地图?
+          更让人意外的是,有时训练集早就拿到 100% 满分,模型却要在几万步之后才突然学会真正的规律。
+          这一章不再往外扩展新架构,而是往里看——打开训好的权重与激活向量,看看黑盒里到底长出了什么。
+        </p>
+
+        <div class="callout callout--note reveal">
+          <span class="callout__title">读前须知:这是一篇“往里看”的番外</span>
+          <p>
+            和<a class="xref" href="chapter-27.html">第 27 章</a>、<a class="xref" href="chapter-29.html">第 29 章</a>一样,
+            这一章偏向机制与直觉,没有对应的 <code>src/</code> C++ 源码。但它和你学过的每一块地基都紧紧相连:
+            <a class="xref" href="chapter-04.html#32-交叉熵-衡量两个概率的差距这才是损失">交叉熵</a>、<a class="xref" href="chapter-10.html#4-l2-正则--weight-decay-别让权重太嚣张">weight decay</a>、<a class="xref" href="chapter-17.html#1-一句话直觉-注意力就是按相关性加权平均">注意力</a>与<a class="xref" href="chapter-18.html#1-残差连接-给信息和梯度修一条高速公路">残差连接</a>、<a class="xref" href="chapter-27.html#4-自编码器-用神经网络做压缩重建">自编码器</a>,在这里都会以意想不到的方式重新汇合。
+            第 2 节还配了一个在浏览器里真实从零训练的<strong>顿悟实验台</strong>。
+          </p>
+        </div>
+
+        <section class="objectives reveal">
+          <h2>读完这一章,你会明白</h2>
+          <ul>
+            <li>为什么“预测下一个 token”等价于极限压缩,以及它如何逼出棋盘、地图与数轴等内部世界模型;</li>
+            <li><strong>顿悟(Grokking)</strong>为什么会在训练准确率早早 100% 之后发生,以及为什么砍小数据集反而会出现<strong>反顿悟(Ungrokking)</strong>;</li>
+            <li>两个已经被完整拆解出来的内部电路:模加法的<strong>傅里叶时钟</strong>,以及需要两层接力的<strong>诱导头</strong>;</li>
+            <li>为什么黑盒研究近几年才真正推进:Transformer 的<strong>残差流</strong>总线视角,以及打破“一神经元一概念”的<strong>特征叠加</strong>;</li>
+            <li>打开黑盒的四样工具:线性探针、激活修补、<strong>稀疏自编码器(SAE)</strong> 与激活引导,以及它们目前的边界。</li>
+          </ul>
+        </section>
+
+        <h2>1. 为什么「预测下一个 token」能长出智能</h2>
+
+        <h3>1.1 先拆掉一个误解:猜下一个词,不等于数词频</h3>
+        <p>
+          很多人第一次听见大模型的训练目标,都会本能地怀疑:“不就是在做文字接龙、猜下一个词的概率吗?这和理解、推理有什么关系?”
+          这个怀疑之所以听上去很有道理,是因为人脑下意识把“猜下一个词”等同成了“统计表面搭配”——比如“今天天气真 → 好”。
+        </p>
+        <p>
+          如果文本里只有这类短搭配,数一数词频确实就够了。但现实世界的文本,是由背后复杂的物理、逻辑、规则和人类意图<strong>生成</strong>出来的。
+          一旦碰上下面这三类句子,表面词频立刻撞墙:
+        </p>
+        <ul>
+          <li>
+            <strong>侦探小说的最后一句</strong>:前面三百页埋了十几条时间线和不在场证明,最后一句写着“探长指向角落说,真正的凶手是——”。
+            统计“凶手是”后面常见什么人名毫无用处,唯一能把这一格猜准的办法,是在几十层<a class="xref" href="chapter-03.html#2-前向传播-数据一层层往前流">前向传播</a>里把前文的线索真正推演一遍。
+          </li>
+          <li>
+            <strong>一段程序的运行结果</strong>:看到 <code>x = 3; y = x * 2; // x + y = </code>,模型想稳定给出 <code>9</code>,
+            就必须在激活向量里记住变量绑定并完成加法运算。
+          </li>
+          <li>
+            <strong>一盘没有棋盘的盲棋</strong>:只给一串黑白棋落子坐标 <code>E3 D3 C4 ...</code>,要求猜出所有合法的下一步。
+            如果不自己维持棋盘状态,随着步数拉长,根本不可能猜对。
+          </li>
+        </ul>
+
+        <h3>1.2 数学上的真正推手:交叉熵越小,压缩得越狠</h3>
+        <p>
+          把直觉翻译回前面学过的公式,会看得更透彻。
+          <a class="xref" href="chapter-19.html#5-训练数据-答案就藏在下一个字里">语言模型</a>每读到一个位置,都会给<a class="xref" href="chapter-20.html#3-第一步-把文字切成-token分词与-bpe">词表</a>里的每个 token 分配一个概率,然后拿真实答案的概率 <var>p</var> 去算<a class="xref" href="chapter-04.html#32-交叉熵-衡量两个概率的差距这才是损失">交叉熵损失</a> −log <var>p</var>。
+        </p>
+        <p>
+          在信息论里,−log<sub>2</sub> <var>p</var> 有一个非常实在的物理含义:<strong>如果你用这组预测概率去做无损压缩,编码这个 token 恰好需要这么多比特(bit)。</strong>
+          换句话说,训练模型把交叉熵一路压低,数学上完全等价于逼着它把整份语料做极限无损压缩:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead><tr><th>模型学到的层次</th><th>每个 token 大约还要多少比特</th><th>靠什么做到</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>完全瞎猜(5 万词表均匀分布)</td>
+                <td>~15.6 bit</td>
+                <td>什么规律都不懂</td>
+              </tr>
+              <tr>
+                <td>记住词频与常见短语</td>
+                <td>~5–7 bit</td>
+                <td>统计表面搭配(“天气真 → 好”)</td>
+              </tr>
+              <tr>
+                <td>掌握语法、上下文与长程依赖</td>
+                <td>~2–3 bit</td>
+                <td>追踪主语、指代、代码作用域</td>
+              </tr>
+              <tr>
+                <td>重建文本背后的生成规律</td>
+                <td>&lt; 1 bit</td>
+                <td>在内部维持棋盘、因果关系、算术与世界知识</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">最小化交叉熵 = 最小化编码长度。想把每个 token 的平均比特数一压再压,浅层统计很快见底。</p>
+        </div>
+        <p>
+          现在把<strong>参数量有限</strong>这个约束放进来。一盘 8×8 黑白棋的合法局面超过 10<sup>28</sup> 种,互联网上的程序、故事和事实组合更是天文数字;
+          而神经网络的权重数量是固定的。想把天文数字般的组合硬背成一张查表,参数量根本不够用。
+        </p>
+        <blockquote>
+          预测越准,等价于压缩越狠。当世界的状态数远远超过模型的参数量,死背答案彻底行不通——在权重里重建“生成数据的底层规律”,反而成了成本最低的唯一出路。
+        </blockquote>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 720 250" role="img" aria-label="随着交叉熵损失被持续压低,模型从表面词频被迫走向语法状态,最终长出内部世界模型">
+              <defs>
+                <marker id="ch30Arr1" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#6ac3ff" />
+                </marker>
+              </defs>
+              <text x="360" y="26" text-anchor="middle" fill="#eef4ff" font-size="15.5" font-weight="700">为了继续压低交叉熵(每词比特数),模型被迫把内部表征越挖越深</text>
+
+              <rect x="26" y="56" width="196" height="102" rx="12" fill="rgba(106,195,255,0.09)" stroke="#6ac3ff" stroke-width="1.6" />
+              <text x="124" y="84" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">1. 表面词频搭配</text>
+              <text x="124" y="108" text-anchor="middle" fill="#b6c5e1" font-size="12">“天气真 → 好”</text>
+              <text x="124" y="132" text-anchor="middle" fill="#8499bd" font-size="11.5">上手最快,但很快遇到瓶颈</text>
+
+              <rect x="262" y="56" width="196" height="102" rx="12" fill="rgba(139,123,255,0.10)" stroke="#8b7bff" stroke-width="1.6" />
+              <text x="360" y="84" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">2. 语法与长程状态</text>
+              <text x="360" y="108" text-anchor="middle" fill="#b6c5e1" font-size="12">指代、括号匹配、变量值</text>
+              <text x="360" y="132" text-anchor="middle" fill="#8499bd" font-size="11.5">必须在激活里携带历史信息</text>
+
+              <rect x="498" y="56" width="196" height="102" rx="12" fill="rgba(142,240,209,0.10)" stroke="#8ef0d1" stroke-width="1.8" />
+              <text x="596" y="84" text-anchor="middle" fill="#8ef0d1" font-size="14" font-weight="700">3. 内部世界模型</text>
+              <text x="596" y="108" text-anchor="middle" fill="#b6c5e1" font-size="12">棋盘状态、地理坐标、算术规则</text>
+              <text x="596" y="132" text-anchor="middle" fill="#8ef0d1" font-size="11.5">压缩成本最低,继续拉低损失</text>
+
+              <g stroke="#6ac3ff" stroke-width="1.8" fill="none" marker-end="url(#ch30Arr1)">
+                <line x1="222" y1="107" x2="258" y2="107" />
+                <line x1="458" y1="107" x2="494" y2="107" />
+              </g>
+
+              <!-- 底部压缩率标尺 -->
+              <line x1="56" y1="194" x2="664" y2="194" stroke="#46587a" stroke-width="1.5" />
+              <circle cx="124" cy="194" r="5" fill="#6ac3ff" />
+              <circle cx="360" cy="194" r="5" fill="#8b7bff" />
+              <circle cx="596" cy="194" r="5" fill="#8ef0d1" />
+              <text x="124" y="218" text-anchor="middle" fill="#8499bd" font-size="11.5">~6 bit / token</text>
+              <text x="360" y="218" text-anchor="middle" fill="#8499bd" font-size="11.5">~2.5 bit / token</text>
+              <text x="596" y="218" text-anchor="middle" fill="#8ef0d1" font-size="11.5">&lt; 1 bit / token (高度压缩)</text>
+              <text x="360" y="240" text-anchor="middle" fill="#ffdf95" font-size="12">参数总量固定 → 想继续省比特,只能把世界规律装进权重</text>
+            </svg>
+          </div>
+          <p class="figure__cap">预测下一个 token 看似只是“续写”,但它其实是一个极严苛的压缩目标:每一步降损都在逼模型放弃表面记忆、寻找生成规律。</p>
+        </div>
+
+        <h3>1.3 这不是哲学猜想:已经在真实激活向量里找到的证据</h3>
+        <p>
+          上面这套推理听起来顺理成章,但模型内部到底是真的建了“世界模型”,还是只是拼凑了无数隐蔽的统计捷径?
+          2023 年以来,几组非常干净的实验给出了直接答案。
+        </p>
+        <p>
+          最经典的是 <strong>Othello-GPT(黑白棋盲棋实验)</strong>。哈佛与 MIT 团队(Kenneth Li 等人,2023)训了一个微型 GPT,
+          不给棋盘图片、不教任何规则、甚至不告诉它哪一方赢了,只喂几百万局纯文本落子序列(<code>E3 D3 C4 ...</code>),
+          唯一任务是预测下一个合法落子。训完后,模型几乎每一步都能猜出合法走法。
+        </p>
+        <p>
+          有意思的转折发生在往模型里面看的时候。研究者起初用简单的线性分类器去中间层找“这一格是黑子还是白子”,结果失败了——他们一度以为模型用的编码极其晦涩。
+          直到 Neel Nanda 换了一个问法:<strong>如果不是“黑子 / 白子”,而是“我的子 / 对手的子 / 空位”呢?</strong>
+          一换坐标系,64 个格子的状态立刻以极高的精度线性浮现出来。每落一子,整张内部棋盘自动翻转一次敌我视角——这样不管轮到黑方还是白方,
+          判断合法落子的下游电路都能 100% 复用同一套权重。
+        </p>
+        <p>
+          更决定性的是<strong>因果验证</strong>:在模型推理中途,研究者直接伸手把中间层向量里代表 <code>D4</code> 格的方向从“我的子”改成“对手的子”(哪怕前面的历史步数根本走不出这个局面)。
+          下一刻,模型给出的概率分布严丝合缝地切换成了这张<strong>伪造棋盘</strong>上的合法走法。它不是在背棋谱,而是真的在中间层摆着一块棋盘做推演。
+        </p>
+        <p>
+          同样的结构也出现在真实的通用大模型里:Gurnee 与 Tegmark(2024)把从未看过图片的 Llama-2 读完地名和人名后的中间层激活做<a class="xref" href="chapter-01.html#4-矩阵-一次批量线性变换">线性投影</a>,
+          直接投出了经纬度比例清晰的<strong>世界地图</strong>和历史时间轴;Kantamneni 与 Tegmark(2025)检查 Llama-3 与 Gemma-2 做十进制加法时发现,
+          它们把数字编码成了一根<strong>高维螺旋线</strong>——沿一条直线记录大小量级,垂直平面上则绕着周期为 <code>2、5、10、100</code> 的圆周波,用旋转与叠加来完成进位与相加。
+        </p>
+
+        <h2>2. 顿悟(Grokking):为什么背满之后还会改头换面</h2>
+
+        <h3>2.1 违背常识的三幕实验</h3>
+        <p>
+          道理讲通了,但还有一个很尖锐的机制问题:训练刚开始时,<strong>死记硬背</strong>通常比<strong>找出规律</strong>容易得多。
+          既然模型在前面几百步就能把训练题全背下来、拿到 100% 准确率,<a class="xref" href="chapter-05.html#1-把训练想成蒙着眼下山">梯度下降</a>为什么没有就此停在原地,反而后来拆掉了死记硬背、换上了一套紧凑规律?
+        </p>
+        <p>
+          2022 年 OpenAI 团队(Power 等人)在研究小模型学模加法时,无意间抓拍到了这个切换过程,并把它命名为 <span class="term">顿悟现象(grokking)</span>。
+          实验设定非常纯粹:让一个普通小网络学
+        </p>
+        <div class="mathblock reveal">
+          (<var>a</var> + <var>b</var>) mod <var>P</var>
+          <span class="label">例如取质数 <var>P</var> = 113(共 12 769 道题)或 <var>P</var> = 17(共 289 道题),随机抽一半左右做训练集,剩下的留作未见测试集</span>
+        </div>
+        <p>
+          注意,模型并不知道数字有大小顺序——对刚初始化的网络而言,每个数字只是互不相关的离散符号,<code>3 + 5 = 8</code> 和“苹果 + 香蕉 = 拖拉机”没有区别。
+          按下训练后,曲线走出了违背传统<a class="xref" href="chapter-10.html#2-过拟合-vs-欠拟合">过拟合</a>直觉的三幕:
+        </p>
+        <ol>
+          <li><strong>第一幕 · 快速背题</strong>:前几百步内,训练集准确率就冲上 100%,测试集却趴在瞎猜水平——标准教科书式的严重过拟合;</li>
+          <li><strong>第二幕 · 漫长平台期</strong>:再训几千甚至几万步,训练准确率一直是 100%,表面上看训练损失也几乎贴地,测试准确率纹丝不动;</li>
+          <li><strong>第三幕 · 突然泛化</strong>:如果不提前停机、继续往下跑,在某个区间里测试准确率会突然陡峭抬升,一路冲到 100%,与此同时全网权重 L2 范数明显回落。</li>
+        </ol>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 740 290" role="img" aria-label="顿悟与反顿悟的训练曲线对比:数据足够时测试准确率延迟跃升且权重范数回落,砍小数据集后已学会的泛化模型会退化回死记硬背">
+              <!-- 左图: Grokking -->
+              <g transform="translate(24 14)">
+                <text x="165" y="16" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">顿悟 Grokking (训练集够大 D &gt; D_crit)</text>
+                <!-- 阶段背景色块 -->
+                <rect x="40" y="54" width="46" height="156" fill="rgba(142,240,209,0.05)" />
+                <rect x="86" y="54" width="128" height="156" fill="rgba(255,207,114,0.04)" />
+                <rect x="214" y="54" width="106" height="156" fill="rgba(106,195,255,0.06)" />
+                <text x="63" y="45" text-anchor="middle" fill="#8499bd" font-size="10.5">① 背题</text>
+                <text x="150" y="45" text-anchor="middle" fill="#8499bd" font-size="10.5">② 后台电路生长</text>
+                <text x="267" y="45" text-anchor="middle" fill="#6ac3ff" font-size="10.5">③ 清理与接管</text>
+
+                <!-- 坐标轴 -->
+                <line x1="40" y1="210" x2="320" y2="210" stroke="#46587a" stroke-width="1.2" />
+                <line x1="40" y1="54" x2="40" y2="210" stroke="#46587a" stroke-width="1.2" />
+                <text x="34" y="64" text-anchor="end" fill="#8499bd" font-size="10">100%</text>
+                <text x="34" y="212" text-anchor="end" fill="#8499bd" font-size="10">0%</text>
+                <text x="180" y="230" text-anchor="middle" fill="#8499bd" font-size="10.5">训练步数 (对数尺度) →</text>
+
+                <!-- 曲线: Train Acc (绿), Test Acc (黄), Weight L2 (紫虚线) -->
+                <path d="M40 204 C52 196, 62 76, 82 62 L316 62" fill="none" stroke="#8ef0d1" stroke-width="2.4" />
+                <path d="M40 206 L204 204 C222 202, 232 88, 256 64 L316 62" fill="none" stroke="#ffcf72" stroke-width="2.6" />
+                <path d="M40 198 C65 152, 92 102, 155 100 C200 100, 224 118, 248 150 C270 172, 294 178, 316 180" fill="none" stroke="#8b7bff" stroke-width="2" stroke-dasharray="5 3" />
+
+                <text x="150" y="92" text-anchor="middle" fill="#8b7bff" font-size="10.5">权重范数见顶回落</text>
+              </g>
+
+              <!-- 分隔线 -->
+              <line x1="370" y1="24" x2="370" y2="244" stroke="#46587a" stroke-width="1" stroke-dasharray="3 4" />
+
+              <!-- 右图: Ungrokking -->
+              <g transform="translate(394 14)">
+                <text x="165" y="16" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">反顿悟 Ungrokking (砍小训练集 D &lt; D_crit)</text>
+                <line x1="40" y1="210" x2="320" y2="210" stroke="#46587a" stroke-width="1.2" />
+                <line x1="40" y1="54" x2="40" y2="210" stroke="#46587a" stroke-width="1.2" />
+                <text x="34" y="64" text-anchor="end" fill="#8499bd" font-size="10">100%</text>
+                <text x="34" y="212" text-anchor="end" fill="#8499bd" font-size="10">0%</text>
+                <text x="180" y="230" text-anchor="middle" fill="#8499bd" font-size="10.5">从已顿悟模型续训 →</text>
+
+                <!-- 砍题竖线 -->
+                <line x1="92" y1="52" x2="92" y2="210" stroke="#ff8fa3" stroke-width="1.3" stroke-dasharray="4 3" />
+                <text x="92" y="45" text-anchor="middle" fill="#ff8fa3" font-size="10.5">突然只留极少训练题</text>
+
+                <!-- 曲线 -->
+                <path d="M40 62 L316 62" fill="none" stroke="#8ef0d1" stroke-width="2.4" />
+                <path d="M40 66 L156 68 C184 72, 198 166, 232 192 L316 198" fill="none" stroke="#ffcf72" stroke-width="2.6" />
+                <path d="M40 136 L146 138 C180 140, 210 170, 250 186 L316 192" fill="none" stroke="#8b7bff" stroke-width="2" stroke-dasharray="5 3" />
+                <text x="262" y="114" text-anchor="middle" fill="#ffcf72" font-size="10.5">拆掉通用电路,退回背题</text>
+              </g>
+
+              <!-- 底部公共图例 -->
+              <g font-size="11.5" transform="translate(172 270)">
+                <line x1="0" y1="-4" x2="22" y2="-4" stroke="#8ef0d1" stroke-width="2.6" />
+                <text x="28" y="0" fill="#eef4ff">训练准确率</text>
+                <line x1="120" y1="-4" x2="142" y2="-4" stroke="#ffcf72" stroke-width="2.6" />
+                <text x="148" y="0" fill="#eef4ff">测试准确率</text>
+                <line x1="240" y1="-4" x2="262" y2="-4" stroke="#8b7bff" stroke-width="2.2" stroke-dasharray="5 3" />
+                <text x="268" y="0" fill="#eef4ff">权重总范数 ‖θ‖₂</text>
+              </g>
+            </svg>
+          </div>
+          <p class="figure__cap">两张图放在一起看最清楚:左边数据多,通用电路比死背省权重,于是发生顿悟;右边数据被砍小后,死背几十道题反而更省权重,于是发生反顿悟。</p>
+        </div>
+
+        <h3>2.2 真正的谜题:训练准确率早 100% 了,谁在逼它换掉背题回路?</h3>
+        <p>
+          很多人听完实验,会顺口总结成一句“因为加了 weight decay”。可稍微深想一步,这里其实藏着一个悖论:
+          如果第 1000 步时训练集已经满分、损失也归零了,按理说损失梯度就该消失;那 weight decay 只会把所有权重等比例往 0 缩,
+          凭什么能一边<strong>拆掉死记硬背</strong>,一边<strong>喂大泛化电路</strong>?
+        </p>
+        <p>
+          把这团迷雾一层层剥开,需要看清四个环环相扣的事实。我们一步步走,每一步都不跳。
+        </p>
+
+        <h4>第一步 · 准确率 100%,不等于交叉熵等于 0</h4>
+        <p>
+          准确率只看“谁排第一”。拿一个最简单的二分类算一笔小账:设错误类别的得分固定为 0,正确类别的得分为 <var>z</var>,
+          用<a class="xref" href="chapter-04.html#31-softmax-先把分数变成概率">softmax</a> 和<a class="xref" href="chapter-04.html#32-交叉熵-衡量两个概率的差距这才是损失">交叉熵</a>算一下:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead><tr><th>正确类别得分 <var>z</var></th><th>预测概率 <var>p</var> = e<sup>z</sup> / (e<sup>z</sup> + 1)</th><th>准确率</th><th>交叉熵损失 −log <var>p</var></th></tr></thead>
+            <tbody>
+              <tr><td>2</td><td>88.1%</td><td>100%(已经全对)</td><td>0.127</td></tr>
+              <tr><td>6</td><td>99.75%</td><td>100%</td><td>0.0025</td></tr>
+              <tr><td>12</td><td>99.9994%</td><td>100%</td><td>0.000006</td></tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">得分从 2 涨到 12,准确率一直是 100%,但交叉熵损失还在继续变小——梯度从来没有真正归零。</p>
+        </div>
+        <p>
+          写成多分类的一般形式就是:
+        </p>
+        <div class="mathblock reveal">
+          <var>L</var><sub>CE</sub> = −log <span class="frac"><span>e<sup><var>z</var><sub>c*</sub></sup></span><span>Σ<sub><var>j</var></sub> e<sup><var>z</var><sub>j</sub></sup></span></span>
+          = log( 1 + Σ<sub><var>j</var>≠<var>c</var>*</sub> e<sup><var>z</var><sub><var>j</var></sub> − <var>z</var><sub>c*</sub></sup> )
+          <span class="label">只要权重是有限的,<var>z</var><sub>c*</sub> − <var>z</var><sub>j</sub> 就不到 +∞,<var>L</var><sub>CE</sub> 就永远大于 0</span>
+        </div>
+        <p>
+          如果把 weight decay 关掉(<var>λ</var> = 0),交叉熵就会沿着最初的死记硬背方向不停把权重推大,
+          直到 e<sup>−Δ<var>z</var></sup> 跌破浮点数精度下限变成机器零 <code>0.0</code>——这叫 <strong>Softmax Collapse</strong>。
+          一旦撞上这堵数值墙,梯度彻底归零,模型就永远停在死记硬背里,再也不会顿悟。
+        </p>
+
+        <h4>第二步 · weight decay 像按权重收的税,两套回路账单不同</h4>
+        <p>
+          打开 <a class="xref" href="chapter-08.html#6-adamw-把-weight-decay-解耦">AdamW</a> 的 <a class="xref" href="chapter-10.html#4-l2-正则--weight-decay-别让权重太嚣张">weight decay</a>(<var>λ</var> &gt; 0)后,每一步更新成了两股力量的拔河:
+          交叉熵残差梯度推着权重往大走,weight decay 则按比例把每个权重往 0 拉(−<var>λθ</var>)。
+          网络每维持 1 单位的权重 L2 范数,每一步都要交一笔固定的衰减代价,必须靠这部分权重换来的损失下降才能抵消。
+        </p>
+        <p>
+          Google DeepMind(Varma 等人,2023)指出,网络里其实有两套都能把训练集答满分的候选电路,但它们的<strong>权重成本</strong>(回路效率)完全不同:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead><tr><th>候选电路</th><th>学习速度</th><th>权重成本(所需 L2 范数)</th><th>未见测试集</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>记忆电路 <var>C</var><sub>mem</sub></strong></td>
+                <td>很快(随机投影里到处都是,梯度直达)</td>
+                <td>随训练题数 <var>D</var> 增长:每多背一题都要多占参数容量</td>
+                <td>接近瞎猜</td>
+              </tr>
+              <tr>
+                <td><strong>泛化电路 <var>C</var><sub>gen</sub></strong></td>
+                <td>很慢(需要多层参数对齐出规整结构)</td>
+                <td>接近常数:一旦学会周期规律,算 500 题和算 1 万题一样省</td>
+                <td>接近 100%</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">当训练样本数 <var>D</var> 超过临界值 <var>D</var><sub>crit</sub> 时,记忆电路要交的权重衰减代价远高于泛化电路。</p>
+        </div>
+        <p>
+          为了验证模型转向泛化究竟是不是纯粹出于“省权重代价”,DeepMind 做了上面右图画的<strong>反顿悟(Ungrokking)</strong>实验:
+          拿一个<strong>已经 100% 顿悟</strong>的模型,把它的训练集突然砍小到临界值 <var>D</var><sub>crit</sub> 以下(比如只留几十道题),继续带着 weight decay 训练。
+          此时硬背几十道题需要的权重反而比维持一整套通用电路更少——结果过了一阵子,测试准确率竟然断崖式跌回低谷,
+          权重范数也继续下降:优化器亲手拆掉了刚学会的规律,退回了死记硬背。(如果数据量刚好卡在 <var>D</var> ≈ <var>D</var><sub>crit</sub>,两套电路势均力敌,就会停在<strong>半顿悟 Semi-grokking</strong>。)
+        </p>
+        <p>
+          这个反向实验非常清醒:优化器并不“偏爱数学美感”,它只认账本——当前训练集上谁的权重成本更低,谁就能活下来。
+        </p>
+
+        <h4>第三步 · 平台期底下,慢回路怎么借残差悄悄长大</h4>
+        <p>
+          现在可以补上最关键的一环:为什么平台期表面风平浪静,地下却在发生交替?
+          在一个两层网络里(输入权重乘输出权重),输出得分与权重尺度成平方关系。
+          设记忆电路的权重范数为 <var>M</var>(单位成本 <var>c</var><sub>mem</sub>(<var>D</var>))、泛化电路的范数为 <var>G</var>(单位成本 <var>c</var><sub>gen</sub>),
+          两套电路贡献的得分分别是 (<var>M</var>/<var>c</var><sub>mem</sub>)² 和 (<var>G</var>/<var>c</var><sub>gen</sub>)²。记全网平均交叉熵残差为 <var>p</var><sub>err</sub>,
+          两者的演化可以写成一对非常对称的方程:
+        </p>
+        <div class="mathblock reveal">
+          <span class="frac"><span>d<var>M</var></span><span>d<var>t</var></span></span> = <var>M</var>( <span class="frac"><span>2<var>p</var><sub>err</sub></span><span><var>c</var><sub>mem</sub>(<var>D</var>)²</span></span> − <var>λ</var> )
+          &nbsp;&nbsp;&nbsp;&nbsp;
+          <span class="frac"><span>d<var>G</var></span><span>d<var>t</var></span></span> = <var>G</var>( <span class="frac"><span>2<var>p</var><sub>err</sub></span><span><var>c</var><sub>gen</sub>²</span></span> − <var>λ</var> )
+          <span class="label">每条电路的净增速 = 交叉熵给的推力 − weight decay 抽走的衰减 <var>λ</var></span>
+        </div>
+        <p>
+          顺着这两行式子走一遍,三幕戏的来龙去脉全部水落石出:
+        </p>
+        <ol>
+          <li>
+            <strong>抢跑</strong>:<a class="xref" href="chapter-09.html#1-起点很重要-参数初始化">随机初始化</a>时,<var>M</var><sub>0</sub> 远大于 <var>G</var><sub>0</sub>,于是 <var>M</var> 率先长大、把训练准确率推到 100%,进入平衡(d<var>M</var>/d<var>t</var> ≈ 0)。
+          </li>
+          <li>
+            <strong>借温床生长</strong>:为了抵消衰减 <var>λ</var>,<var>M</var> <strong>不能让残差归零</strong>,必须把全网残差维持在刚好养活自己的水平 <var>p</var><sub>err</sub> ≈ <var>λ</var><var>c</var><sub>mem</sub>(<var>D</var>)² / 2。
+            把这个 <var>p</var><sub>err</sub> 代进 <var>G</var> 的方程,立刻得到:
+            <div class="mathblock reveal" style="margin:0.8rem 0">
+              <span class="frac"><span>d<var>G</var></span><span>d<var>t</var></span></span> = <var>λ</var>( <span class="frac"><span><var>c</var><sub>mem</sub>(<var>D</var>)²</span><span><var>c</var><sub>gen</sub>²</span></span> − 1 ) <var>G</var>
+              <span class="label">只要 <var>c</var><sub>mem</sub> &gt; <var>c</var><sub>gen</sub>,<var>G</var> 就会以正比于 <var>λ</var> 的速率悄悄指数增长</span>
+            </div>
+            这一行解释了两个实验现象:为什么 <var>λ</var> = 0 时永不顿悟(右侧直接变 0);以及为什么 <var>λ</var> 加倍时,等待顿悟的步数几乎减半。
+            在漫长的平台期里,<var>G</var> 从极小的种子一路悄悄爬坡,但在它达到和 <var>M</var> 同量级之前,测试集几乎看不出变化。
+          </li>
+          <li>
+            <strong>接管与清理</strong>:一旦 <var>G</var> 长成并开始主导训练集预测,它只需要更低的残差 <var>λ</var><var>c</var><sub>gen</sub>² / 2 就能养活自己。
+            全网残差随之掉下去,这点梯度再也付不起 <var>M</var> 的高额衰减,d<var>M</var>/d<var>t</var> 立刻转负,<var>M</var> 快速归零——总权重范数回落,测试准确率垂直拉满。
+          </li>
+        </ol>
+
+        <h4>第四步 · 几何视角:向参数空间内层的「金发姑娘球壳」滑行</h4>
+        <p>
+          MIT Max Tegmark 团队(Omnigrok, Liu 等人)用一幅几何图像收束了整个过程:以参数原点为中心,按总权重范数 ‖<var>θ</var>‖₂ 画出大小不一的同心球壳。
+          <strong>外层大球壳</strong>容积充裕,到处都是死记硬背的零损失谷底;<strong>内层窄球壳(金发姑娘区)</strong>小到根本塞不下死记硬背解,唯有低范数的泛化电路能够存活。
+          训练一开始,快速梯度下降先掉进外圈的背题谷底;随后 weight decay 像指向原点的温和引力,拽着参数沿谷底缓缓向内滑行——滑过临界半径时,背题谷底不复存在,参数便落进唯一幸存的泛化解。
+        </p>
+
+        <div class="callout callout--note reveal">
+          <span class="callout__title">顺带连回第 10 章:双下降(Double Descent)与超长训练</span>
+          <p>
+            前面讲<a class="xref" href="chapter-10.html#3-偏差与方差-欠拟合和过拟合的根">偏差与方差</a>时画过经典的 U 形误差曲线。其实 Nakkiran 等人(2019)发现,
+            如果把模型宽度继续往右放大,跨过“刚好够硬背所有训练样本与噪声”的<strong>插值阈值</strong>后,测试误差并不会一直变差,而是会掉头二次下降——这叫
+            <span class="term">深度双下降(deep double descent)</span>。原因是进入过参数化区间后,零误差解变得极多,<a class="xref" href="chapter-08.html#2-sgd-与-mini-batch-一次用多少数据">SGD</a> 会倾向于挑出其中范数更小、更平滑的解。
+            <strong>双下降是模型宽度轴上的第二次下降,顿悟则是训练时间轴上的第二次下降</strong>——它们共同说明了为什么今天的小模型往往在表面损失趋平后依然做超长训练(over-training)。
+          </p>
+        </div>
+
+        <h3>2.3 动手实验台:在浏览器里跑一次「顿悟」与「反顿悟」</h3>
+        <p>
+          下面这个实验台会在你的浏览器里<strong>从零真实训练</strong>一个 <code>(a + b) mod 17</code> 两层网络(包含完整前向、交叉熵、<a class="xref" href="chapter-06.html#2-反向传播的三步">反传</a>和 AdamW,没有任何预录动画)。
+          建议依次做三次对照:
+        </p>
+        <ol>
+          <li><strong>观察顿悟</strong>:保持默认 <code>wd = 1.2</code>,点「开始训练」(或「直接跑完」)——绿线(训练)很快到 100%,黄线(测试)随后爬升到 ~99%–100%,紫线(权重 L2)见顶回落;再拖动左侧神经元滑块,能看到隐藏权重长出了清晰的周期波形;</li>
+          <li><strong>关掉权重衰减</strong>:把 <code>wd</code> 拖到 <strong>0</strong>,点「重置」重跑——权重 L2 一路攀升,测试准确率停在低位;</li>
+          <li><strong>复现反顿悟(Ungrokking)</strong>:先在 <code>wd = 1.2</code> 下跑完顿悟,再点<strong>「砍题续训(反顿悟)」</strong>——把训练集突然缩减到 40 道题(14%),模型会为了省权重代价主动拆掉刚学会的周期电路,测试准确率跌回 ~20%。</li>
+        </ol>
+        <div class="figure reveal">
+          <div data-lab="grokking-demo"></div>
+          <p class="figure__cap">浏览器本地实算 <code>(a + b) mod 17</code>(共 289 道题,默认取 55% 训练、45% 测试)。</p>
+        </div>
+
+        <h2>3. 权重里长出了什么:傅里叶时钟与诱导头</h2>
+        <p>
+          上面我们反复说“泛化电路”,它并不是一个抽象比喻。打开训好的权重矩阵,研究者真的把里面的算法逐行还原了出来。下面看两个最具代表性的例子:一个负责算术,一个负责上下文学习。
+        </p>
+
+        <h3>3.1 模加法的「傅里叶时钟」电路</h3>
+        <p>
+          如果你刚才在实验台里看过顿悟后的隐藏神经元,会发现它对输入 <code>0..16</code> 的权重变成了一条工整的正弦波。
+          Neel Nanda 团队(2023)对一个 1 层模 113 加法 Transformer 做了完整权重频谱拆解,发现模型在没人教过任何数学的情况下,
+          自己拼出了一套“拨钟表”算法:
+        </p>
+        <ol>
+          <li>
+            <strong>把离散数字掰弯成圆盘(<a class="xref" href="chapter-19.html#3-embedding-把-id-变成有含义的向量">Embedding</a>)</strong>:权重里自发筛出 4–5 个关键频率 <var>ω</var><sub>k</sub> = 2π<var>k</var>/<var>P</var>(其余频率全被 weight decay 压到接近 0),
+            把每个符号 <var>a</var> 映射到圆周上的坐标 (cos(<var>ω</var><sub>k</sub><var>a</var>), sin(<var>ω</var><sub>k</sub><var>a</var>))。
+          </li>
+          <li>
+            <strong>用和角公式把两个角度转到一起(MLP)</strong>:隐藏层借<a class="xref" href="chapter-07.html#1-为什么非要有非线性">非线性激活</a>凑出乘法交互,算出 cos(<var>ω</var><sub>k</sub>(<var>a</var>+<var>b</var>)) 与 sin(<var>ω</var><sub>k</sub>(<var>a</var>+<var>b</var>))——本质上就是把指针从 <var>a</var> 再顺时针拨过 <var>b</var> 格。
+          </li>
+          <li>
+            <strong>靠波的相长干涉锁定答案(输出层)</strong>:输出权重再与候选答案 <var>c</var> 的圆周坐标做<a class="xref" href="chapter-01.html#3-点积-两个向量有多合拍">点积</a>,每个候选的得分变成
+            Σ<sub><var>k</var></sub> cos(<var>ω</var><sub>k</sub>(<var>a</var> + <var>b</var> − <var>c</var>))。
+            只有当 <var>c</var> ≡ (<var>a</var> + <var>b</var>) mod <var>P</var> 时,所有频率的余弦同时取最大值 1(波峰叠加);而在错误答案处,不同频率正负抵消。
+          </li>
+        </ol>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 740 270" role="img" aria-label="模 17 加法的傅里叶时钟电路:左图把数字映射到 17 刻度圆盘上旋转角度相加,右图展示多个频率的余弦波在正确答案 c=2 处相长干涉达到最高峰">
+              <!-- 左半: 17 刻度圆盘时钟 -->
+              <g transform="translate(185 145)">
+                <text x="0" y="-118" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">① 圆盘旋转: (5 + 14) mod 17 = 2</text>
+                <circle cx="0" cy="0" r="82" fill="rgba(106,195,255,0.05)" stroke="#46587a" stroke-width="1.5" />
+                <circle cx="0" cy="0" r="3" fill="#eef4ff" />
+
+                <!-- 关键刻度点: 0(顶), 2(右上), 5(右), 14(左上) -->
+                <!-- angle(n) = -90deg + n * (360/17) -->
+                <!-- n=0: (0, -82) -->
+                <circle cx="0" cy="-82" r="3.5" fill="#8499bd" />
+                <text x="0" y="-92" text-anchor="middle" fill="#8499bd" font-size="11">0</text>
+
+                <!-- n=5: angle = 15.88deg -> (78.9, 22.4) -->
+                <line x1="0" y1="0" x2="78.9" y2="22.4" stroke="#6ac3ff" stroke-width="2.2" />
+                <circle cx="78.9" cy="22.4" r="5" fill="#6ac3ff" />
+                <text x="95" y="27" text-anchor="start" fill="#6ac3ff" font-size="12" font-weight="700">a = 5</text>
+
+                <!-- 旋转弧线: 从 5 顺时针转 14 格(296.5度) 到达 2 -->
+                <!-- n=2: angle = -47.65deg -> (55.2, -60.6) -->
+                <path d="M 67 19 A 70 70 0 1 1 47 -52" fill="none" stroke="#ffcf72" stroke-width="1.8" stroke-dasharray="4 3" />
+                <text x="-76" y="48" text-anchor="end" fill="#ffcf72" font-size="11.5">再转 b = 14 格</text>
+
+                <!-- n=2 落点 -->
+                <line x1="0" y1="0" x2="55.2" y2="-60.6" stroke="#8ef0d1" stroke-width="2.6" />
+                <circle cx="55.2" cy="-60.6" r="5.5" fill="#8ef0d1" />
+                <text x="68" y="-64" text-anchor="start" fill="#8ef0d1" font-size="12.5" font-weight="700">c = 2 ✓</text>
+
+                <text x="0" y="108" text-anchor="middle" fill="#8499bd" font-size="11">绕满 17 格自动回到 0,天然满足 mod 17</text>
+              </g>
+
+              <line x1="365" y1="24" x2="365" y2="246" stroke="#46587a" stroke-width="1" stroke-dasharray="3 4" />
+
+              <!-- 右半: 相长干涉打分 -->
+              <g transform="translate(390 22)">
+                <text x="165" y="6" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">② 多频率相长干涉: 只在 c = 2 齐齐达峰</text>
+                <line x1="28" y1="168" x2="312" y2="168" stroke="#46587a" stroke-width="1.2" />
+                <line x1="28" y1="34" x2="28" y2="206" stroke="#46587a" stroke-width="1.2" />
+                <text x="22" y="172" text-anchor="end" fill="#8499bd" font-size="10">0</text>
+                <text x="22" y="44" text-anchor="end" fill="#8499bd" font-size="10">高分</text>
+
+                <!-- 各候选 c=0..16 的叠加条形示意, 在 c=2 处冲顶 -->
+                <!-- x(c) = 38 + c * 16.5 -->
+                <g fill="rgba(106,195,255,0.45)">
+                  <rect x="34" y="156" width="10" height="12" rx="2" />
+                  <rect x="50.5" y="168" width="10" height="18" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="67" y="42" width="10" height="126" rx="2" fill="#8ef0d1" />
+                  <rect x="83.5" y="168" width="10" height="16" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="100" y="154" width="10" height="14" rx="2" />
+                  <rect x="116.5" y="168" width="10" height="22" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="133" y="150" width="10" height="18" rx="2" />
+                  <rect x="149.5" y="168" width="10" height="12" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="166" y="158" width="10" height="10" rx="2" />
+                  <rect x="182.5" y="168" width="10" height="20" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="199" y="152" width="10" height="16" rx="2" />
+                  <rect x="215.5" y="168" width="10" height="14" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="232" y="156" width="10" height="12" rx="2" />
+                  <rect x="248.5" y="168" width="10" height="18" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="265" y="148" width="10" height="20" rx="2" />
+                  <rect x="281.5" y="168" width="10" height="15" rx="2" fill="rgba(132,153,189,0.35)" />
+                  <rect x="298" y="158" width="10" height="10" rx="2" />
+                </g>
+                <text x="72" y="34" text-anchor="middle" fill="#8ef0d1" font-size="11.5" font-weight="700">c = 2 (波峰叠加)</text>
+                <text x="39" y="218" text-anchor="middle" fill="#8499bd" font-size="10">0</text>
+                <text x="72" y="218" text-anchor="middle" fill="#8ef0d1" font-size="10.5" font-weight="700">2</text>
+                <text x="171" y="218" text-anchor="middle" fill="#8499bd" font-size="10">8</text>
+                <text x="303" y="218" text-anchor="middle" fill="#8499bd" font-size="10">16</text>
+                <text x="170" y="238" text-anchor="middle" fill="#8499bd" font-size="11">错误位置处各频率余弦正负抵消,总分贴近 0</text>
+              </g>
+            </svg>
+          </div>
+          <p class="figure__cap">和第 2 节实验台直接呼应:把符号排到圆盘上,模加法就变成了几何旋转,输出打分则变成了多频余弦波的相长干涉。</p>
+        </div>
+
+        <h3>3.2 上下文学习的引擎:两层接力的「诱导头」</h3>
+        <p>
+          模加法展示的是算术电路。那么在<a class="xref" href="chapter-22.html#1-prompt-engineering-把话说清楚">提示工程</a>里见过的
+          <strong>上下文学习(in-context learning)</strong>——不改任何权重,只在提示里给模型看两三个例子,它就能立刻照葫芦画瓢——内部又是靠什么电路实现的?
+        </p>
+        <p>
+          Anthropic 团队(Olsson 等人,2022)对比了不同层数的微型 Transformer,注意到一个极其清晰的物理分界:
+          <strong>1 层纯注意力模型无论训多久,上下文学习曲线都是平的;而 2 层及以上模型在训练中途的某个窄窗口里,上下文学习能力会突然跃升,同时训练损失曲线上还会出现一个小颠簸。</strong>
+        </p>
+        <p>
+          拆开权重后发现,驱动这一切的是跨两层协作的 <span class="term">诱导头(induction head)</span>。
+          要完成 <code>[A][B] … [A] → [B]</code> 这样的模式续写,需要两步接力,单层注意力在结构上做不到:
+        </p>
+        <ol>
+          <li><strong>第 1 层 · 前驱搬运头</strong>:固定注意紧挨着的前一个位置,把 <code>A</code> 的信息抄到 <code>B</code> 的位置上,相当于给 <code>B</code> 贴上一张“我前面是 A”的标签;</li>
+          <li><strong>第 2 层 · 诱导头</strong>:当后面再次出现 <code>A</code> 时,它拿当前的 <code>A</code> 当 <a class="xref" href="chapter-17.html#2-三个角色-querykeyvalue">Query</a>,去匹配历史上<strong>“贴着 A 标签的 Key”</strong>(这种第 1 层输出直接进入第 2 层 Key 的协作叫 <strong>K-Composition</strong>),一下锁定 <code>B</code>,再把 <code>B</code> 的内容搬过来作为预测。</li>
+        </ol>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 680 238" role="img" aria-label="诱导头两层接力电路:第一层把前一个 token 的信息贴到后一个位置,第二层通过 K-Composition 匹配并复制后续 token">
+              <defs>
+                <marker id="indArrow1" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#6ac3ff" />
+                </marker>
+                <marker id="indArrow2" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#ffcf72" />
+                </marker>
+              </defs>
+              <text x="340" y="24" text-anchor="middle" fill="#eef4ff" font-size="15" font-weight="700">两层接力电路:第 1 层贴标签,第 2 层按标签找后续</text>
+              <g fill="rgba(255,255,255,0.04)" stroke="#46587a" stroke-width="1.3">
+                <rect x="44" y="158" width="84" height="44" rx="8" />
+                <rect x="164" y="158" width="84" height="44" rx="8" stroke="#6ac3ff" />
+                <rect x="284" y="158" width="84" height="44" rx="8" />
+                <rect x="404" y="158" width="84" height="44" rx="8" stroke="#ffcf72" />
+                <rect x="536" y="158" width="96" height="44" rx="8" stroke="#8ef0d1" stroke-dasharray="4 3" />
+              </g>
+              <g text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">
+                <text x="86" y="185">猫 (A)</text>
+                <text x="206" y="185" fill="#6ac3ff">喵 (B)</text>
+                <text x="326" y="185" fill="#8499bd">……</text>
+                <text x="446" y="185" fill="#ffcf72">猫 (A)</text>
+                <text x="584" y="185" fill="#8ef0d1">预测: 喵 (B)</text>
+              </g>
+              <path d="M86 154 Q146 96 200 154" fill="none" stroke="#6ac3ff" stroke-width="2" marker-end="url(#indArrow1)" />
+              <text x="146" y="98" text-anchor="middle" fill="#6ac3ff" font-size="12" font-weight="700">第 1 层 · 前驱搬运头</text>
+              <text x="146" y="116" text-anchor="middle" fill="#b6c5e1" font-size="11">把“前面是猫”写进 B 的向量里</text>
+              <path d="M446 154 Q335 52 212 154" fill="none" stroke="#ffcf72" stroke-width="2.2" marker-end="url(#indArrow2)" />
+              <text x="368" y="58" text-anchor="middle" fill="#ffcf72" font-size="12" font-weight="700">第 2 层 · 诱导头</text>
+              <text x="368" y="76" text-anchor="middle" fill="#b6c5e1" font-size="11">K-Composition: 搜“贴着猫标签的位置”,锁定 B 并复制“喵”</text>
+            </svg>
+          </div>
+          <p class="figure__cap">随着模型变大,诱导头不再只复制字面相同的词,还会泛化到抽象语义层,接管 <code>[英文][法文] … [英文] → [法文]</code> 这类少样本类比。</p>
+        </div>
+
+        <h2>4. 为什么近几年才能往里看:残差流与特征叠加</h2>
+        <p>
+          神经网络研究了几十年,早年也有 CNN 特征可视化、热力图等探索,但为什么像上面这样细到电路级的研究,直到 2021–2024 年才真正展开?
+          最核心的突破来自两个视角上的转变。
+        </p>
+
+        <h3>4.1 残差流:把 Transformer 看成一条贯通全网的数据总线</h3>
+        <p>
+          在 <a class="xref" href="chapter-18.html#7-合体-那张最经典的-transformer-全图">Transformer</a> 普及之前,<a class="xref" href="chapter-13.html#2-卷积-一个小滤波器在图上滑一遍">CNN</a>、<a class="xref" href="chapter-14.html#2-rnn-一个带隐藏状态的循环">RNN</a>、<a class="xref" href="chapter-14.html#5-lstm-给记忆装上门">LSTM</a> 各有各的连接方式,信号每经过一层都会被非线性彻底改写一遍,很难追踪跨层的因果链路。
+          而通过<a class="xref" href="chapter-18.html#1-残差连接-给信息和梯度修一条高速公路">残差连接</a>,Transformer 每一层都在做加法:
+        </p>
+        <div class="mathblock reveal">
+          <var>x</var><sub>l+1</sub> = <var>x</var><sub>l</sub> + Attn<sub>l</sub>(<var>x</var><sub>l</sub>) + MLP<sub>l</sub>(<var>x</var><sub>l</sub>)
+          <span class="label">每一层不是覆盖掉旧向量,而是在同一条主干上“读取一点,算完再加回去”</span>
+        </div>
+        <p>
+          Anthropic(Elhage 等人,2021)提出了一个极有穿透力的视角:把这条贯通所有层的向量主干看成一条共享的
+          <span class="term">残差流(residual stream)</span>——就像计算机里的线性数据总线。
+          Embedding 往总线写入初始信号,每一层的<a class="xref" href="chapter-17.html#8-多头注意力-请几位专家各看一遍">注意力头</a>和 <a class="xref" href="chapter-18.html#3-前馈网络-ffn-逐个词再加工一次">MLP</a> 都像挂在总线上的独立模块,从各自关心的子空间里读数,算完后把结果加回总线,最后由<a class="xref" href="chapter-19.html#4-lm-head-把表示投影成下一字概率">输出头</a>统一读取。
+          上面第 3 节的诱导头之所以能跨两层接力,正是因为第 1 层把标签写在了残差流里,第 2 层直接从总线里把这份标签读了出来。
+        </p>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 740 215" role="img" aria-label="残差流总线视角:Embedding 写入主干总线,每层的注意力和 MLP 模块从总线读取并把输出加回总线,最后交给输出头">
+              <defs>
+                <marker id="busArr" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+                  <path d="M0,1 L11,6 L0,11 Z" fill="#8ef0d1" />
+                </marker>
+                <marker id="tapArr" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
+                  <path d="M0,0 L6,3.5 L0,7 Z" fill="#6ac3ff" />
+                </marker>
+              </defs>
+              <text x="370" y="24" text-anchor="middle" fill="#eef4ff" font-size="15" font-weight="700">Transformer 的残差流视角:所有层共用一条线性数据总线</text>
+
+              <!-- 左右端框 -->
+              <rect x="20" y="128" width="90" height="44" rx="10" fill="rgba(142,240,209,0.12)" stroke="#8ef0d1" stroke-width="1.6" />
+              <text x="65" y="155" text-anchor="middle" fill="#eef4ff" font-size="12.5" font-weight="700">Embedding</text>
+
+              <rect x="630" y="128" width="90" height="44" rx="10" fill="rgba(142,240,209,0.12)" stroke="#8ef0d1" stroke-width="1.6" />
+              <text x="675" y="155" text-anchor="middle" fill="#eef4ff" font-size="12.5" font-weight="700">输出头</text>
+
+              <!-- 贯通主干总线 -->
+              <line x1="110" y1="150" x2="624" y2="150" stroke="#8ef0d1" stroke-width="3.2" marker-end="url(#busArr)" />
+              <text x="370" y="182" text-anchor="middle" fill="#8ef0d1" font-size="12">残差流 Residual Stream (共享读写总线,跨层信息直接累加)</text>
+
+              <!-- 四个挂载模块 -->
+              <g>
+                <!-- Attn 1 -->
+                <rect x="148" y="52" width="92" height="40" rx="9" fill="rgba(106,195,255,0.12)" stroke="#6ac3ff" stroke-width="1.5" />
+                <text x="194" y="76" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">Attn 第 1 层</text>
+                <path d="M174 150 V96" fill="none" stroke="#6ac3ff" stroke-width="1.5" marker-end="url(#tapArr)" />
+                <path d="M214 92 V136" fill="none" stroke="#6ac3ff" stroke-width="1.5" />
+                <circle cx="214" cy="150" r="9" fill="#0f172a" stroke="#8ef0d1" stroke-width="1.5" />
+                <text x="214" y="154" text-anchor="middle" fill="#8ef0d1" font-size="13" font-weight="700">+</text>
+
+                <!-- MLP 1 -->
+                <rect x="266" y="52" width="92" height="40" rx="9" fill="rgba(139,123,255,0.12)" stroke="#8b7bff" stroke-width="1.5" />
+                <text x="312" y="76" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">MLP 第 1 层</text>
+                <path d="M292 150 V96" fill="none" stroke="#8b7bff" stroke-width="1.5" marker-end="url(#tapArr)" />
+                <path d="M332 92 V136" fill="none" stroke="#8b7bff" stroke-width="1.5" />
+                <circle cx="332" cy="150" r="9" fill="#0f172a" stroke="#8ef0d1" stroke-width="1.5" />
+                <text x="332" y="154" text-anchor="middle" fill="#8ef0d1" font-size="13" font-weight="700">+</text>
+
+                <!-- Attn 2 -->
+                <rect x="384" y="52" width="92" height="40" rx="9" fill="rgba(255,207,114,0.12)" stroke="#ffcf72" stroke-width="1.5" />
+                <text x="430" y="76" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">Attn 第 2 层</text>
+                <path d="M410 150 V96" fill="none" stroke="#ffcf72" stroke-width="1.5" marker-end="url(#tapArr)" />
+                <path d="M450 92 V136" fill="none" stroke="#ffcf72" stroke-width="1.5" />
+                <circle cx="450" cy="150" r="9" fill="#0f172a" stroke="#8ef0d1" stroke-width="1.5" />
+                <text x="450" y="154" text-anchor="middle" fill="#8ef0d1" font-size="13" font-weight="700">+</text>
+
+                <!-- MLP 2 -->
+                <rect x="502" y="52" width="92" height="40" rx="9" fill="rgba(139,123,255,0.12)" stroke="#8b7bff" stroke-width="1.5" />
+                <text x="548" y="76" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">MLP 第 2 层</text>
+                <path d="M528 150 V96" fill="none" stroke="#8b7bff" stroke-width="1.5" marker-end="url(#tapArr)" />
+                <path d="M568 92 V136" fill="none" stroke="#8b7bff" stroke-width="1.5" />
+                <circle cx="568" cy="150" r="9" fill="#0f172a" stroke="#8ef0d1" stroke-width="1.5" />
+                <text x="568" y="154" text-anchor="middle" fill="#8ef0d1" font-size="13" font-weight="700">+</text>
+              </g>
+              <text x="370" y="204" text-anchor="middle" fill="#8499bd" font-size="11">读(↑)与写(↓ +)都在同一条线性空间里发生,研究者第一次可以像查总线信号一样追踪跨层电路</text>
+            </svg>
+          </div>
+          <p class="figure__cap">因为有残差连接,早期层写进总线的中间特征可以直接穿过好几层,原封不动地交给后面的注意力头读取。</p>
+        </div>
+
+        <h3>4.2 特征叠加:为什么一个神经元不等于一个概念</h3>
+        <p>
+          即便有了总线视角,研究者很快撞上了第二堵墙:如果直接去观察单个神经元的激活,
+          会发现同一个神经元常常同时对风马牛不相及的东西亮起——比如猫的图片、HTML 的闭合标签、以及某类法语句式。
+          这叫<strong>多义神经元(polysemanticity)</strong>。
+        </p>
+        <p>
+          为什么模型不老老实实让“一个神经元只管一个概念”?线性代数给出了很朴素的理由:
+          一个 <var>m</var> 维空间里,最多只能摆下 <var>m</var> 个严格 90° 垂直、互不干扰的坐标轴;
+          但残差流只有几千维,现实世界要表达的概念却有几百万个。
+        </p>
+        <p>
+          Anthropic(Olah 等人,2022)用极简的 <code>ReLU(WᵀWx + b)</code> 玩具实验发现了模型的压缩技巧——<span class="term">特征叠加(superposition)</span>。
+          只要大多数概念是<strong>稀疏出现</strong>的(同一句话里极少同时既聊猫耳朵又写 SQL 语句),网络就不需要 90° 严格正交:
+          它把远超维度数量的特征排成彼此夹角接近 90°(比如 89°)的斜向方向,再用 <a class="xref" href="chapter-07.html#relu-简单粗暴却成了默认选择">ReLU</a> 把微弱的投影串扰切掉。
+          在 2 维玩具实验里,只要特征足够稀疏,杂乱的权重向量会自发对齐成一颗工整的<strong>正五边形</strong>;在 3 维里则排成正四面体或正八面体。
+        </p>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 660 245" role="img" aria-label="2 维空间严格正交只能放 2 个概念,特征叠加后在稀疏条件下自发排成正五边形容纳 5 个概念">
+              <text x="160" y="26" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">严格正交(一轴一概念)</text>
+              <circle cx="160" cy="130" r="74" fill="none" stroke="#46587a" stroke-dasharray="4 4" />
+              <line x1="160" y1="130" x2="234" y2="130" stroke="#6ac3ff" stroke-width="2.5" />
+              <line x1="160" y1="130" x2="160" y2="56" stroke="#8ef0d1" stroke-width="2.5" />
+              <text x="242" y="134" fill="#6ac3ff" font-size="12">概念 A</text>
+              <text x="160" y="46" text-anchor="middle" fill="#8ef0d1" font-size="12">概念 B</text>
+              <text x="160" y="228" text-anchor="middle" fill="#8499bd" font-size="11.5">2 维最多摆 2 个 90° 互不串扰的方向</text>
+
+              <line x1="330" y1="32" x2="330" y2="225" stroke="#46587a" stroke-width="1" stroke-dasharray="3 4" />
+
+              <text x="495" y="26" text-anchor="middle" fill="#eef4ff" font-size="14" font-weight="700">特征叠加(高稀疏下排成正五边形)</text>
+              <circle cx="495" cy="130" r="74" fill="none" stroke="#46587a" stroke-dasharray="4 4" />
+              <g stroke="#ffcf72" stroke-width="2.2">
+                <line x1="495" y1="130" x2="495" y2="56" />
+                <line x1="495" y1="130" x2="565" y2="107" />
+                <line x1="495" y1="130" x2="538" y2="190" />
+                <line x1="495" y1="130" x2="452" y2="190" />
+                <line x1="495" y1="130" x2="425" y2="107" />
+              </g>
+              <g fill="#ffdf95" font-size="11.5" text-anchor="middle">
+                <text x="495" y="47">A</text>
+                <text x="576" y="109">B</text>
+                <text x="546" y="204">C</text>
+                <text x="444" y="204">D</text>
+                <text x="414" y="109">E</text>
+              </g>
+              <text x="495" y="228" text-anchor="middle" fill="#8499bd" font-size="11.5">利用稀疏性 + ReLU 去噪,2 维可塞下 5 个方向</text>
+            </svg>
+          </div>
+          <p class="figure__cap">既然概念被编码成斜插在多维里的方向向量,而不是单个坐标轴,那么每个神经元自然会同时分担几十个概念的投影。</p>
+        </div>
+
+        <p>
+          除了“残差流”和“叠加”这两块理论拼图,另外两个现实条件也恰好在近几年凑齐:模型终于大到内部长出了丰富的通用电路,安全与<a class="xref" href="chapter-20.html#③-rlhf-按人类的喜好对齐">对齐</a>需求促使专门团队投入研究;
+          同时 Pythia(公开完整训练轨迹的检查点)、TransformerLens、Gemma Scope 等开源工具成熟,让全球研究者都能直接做对照实验。
+        </p>
+
+        <h2>5. 打开黑盒的四样工具:探针、修补、SAE 与干预</h2>
+        <p>
+          看清了“残差流是总线、概念在总线里叠加”之后,<span class="term">机制可解释性(mechanistic interpretability)</span> 也就形成了四样逐层深入的工具:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead><tr><th>工具</th><th>具体做法</th><th>用来回答什么问题</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>1. 线性探针</strong><br /><span class="muted">Linear Probe</span></td>
+                <td>冻住大模型参数,在某层残差流向量上只训练一个线性分类或回归器</td>
+                <td>“信息走到这一层时,有没有线性可读地算出某个事实(棋盘、坐标、真假)?”</td>
+              </tr>
+              <tr>
+                <td><strong>2. 激活修补</strong><br /><span class="muted">Activation Patching</span></td>
+                <td>把正常输入下某层或某个头的激活,直接替换进修改后输入的同一位置</td>
+                <td>“这个组件是决定输出的<strong>因果环节</strong>,还是只是顺路激活了一下?”</td>
+              </tr>
+              <tr>
+                <td><strong>3. 稀疏自编码器</strong><br /><span class="muted">SAE</span></td>
+                <td>外挂一个宽几十倍、但强迫稀疏的自编码器,把叠加在一起的残差流展开</td>
+                <td>“几千维向量里到底叠加着哪些彼此独立的单义概念?”</td>
+              </tr>
+              <tr>
+                <td><strong>4. 归因图</strong><br /><span class="muted">Attribution Graph</span></td>
+                <td>以 SAE 拆出的特征为节点,用因果干预连出谁驱动谁的局部通路图</td>
+                <td>“模型这次回答(写押韵诗、多跳推理、拒答或幻觉)内部走了哪几步?”</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">从“看有没有”(探针),到“验因果”(修补),再到“拆特征”(SAE)与“画整条通路”(归因图),四样工具一层接一层。</p>
+        </div>
+
+        <h3>5.1 稀疏自编码器(SAE):把第 27 章的沙漏反过来用</h3>
+        <p>
+          之前我们见过经典的<a class="xref" href="chapter-27.html#4-自编码器-用神经网络做压缩重建">自编码器</a>:像一个沙漏,把高维输入挤过很窄的瓶颈再还原,靠窄瓶颈逼模型做压缩。
+        </p>
+        <p>
+          而大模型的残差流 <var>z</var>(比如 4096 维)本身就已经被特征叠加压得很挤了。所以 <span class="term">稀疏自编码器(SAE)</span>
+          恰好把沙漏<strong>反过来用</strong>:先用编码矩阵 <var>W</var><sub>enc</sub> + ReLU 把 <var>z</var> 撑开到一个宽得多的隐层 <var>h</var>(<var>z</var>)(例如 65 536 维甚至上百万维),
+          再用解码矩阵 <var>W</var><sub>dec</sub> 还原回 <var>z</var>̂。训练损失只有两项在互相制约:
+        </p>
+        <div class="mathblock reveal">
+          <var>L</var>(<var>z</var>) = ‖ <var>z</var> − <var>z</var>̂ ‖<sub>2</sub>² + <var>α</var> ‖ <var>h</var>(<var>z</var>) ‖<sub>1</sub>
+          <span class="label">左侧重构误差保证信息不丢;右侧 L1 惩罚逼着 <var>h</var>(<var>z</var>) 里 99.9% 的维度为 0——每次只允许极少数单义概念亮起</span>
+        </div>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 740 225" role="img" aria-label="稀疏自编码器把 4096 维稠密叠加的残差流撑开成 65536 维稀疏单义特征再重建回去">
+              <defs>
+                <marker id="saeArr" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#6ac3ff" />
+                </marker>
+              </defs>
+              <text x="370" y="24" text-anchor="middle" fill="#eef4ff" font-size="15" font-weight="700">SAE 把“压缩沙漏”反过来:撑开宽字典,逼出稀疏的单义特征</text>
+
+              <!-- 左侧: 稠密输入 z -->
+              <rect x="18" y="84" width="124" height="72" rx="10" fill="rgba(139,123,255,0.14)" stroke="#8b7bff" stroke-width="1.6" />
+              <text x="80" y="114" text-anchor="middle" fill="#eef4ff" font-size="13" font-weight="700">残差流向量 z</text>
+              <text x="80" y="135" text-anchor="middle" fill="#b6c5e1" font-size="11">4096 维 · 稠密叠加</text>
+
+              <!-- 箭头1 -->
+              <line x1="144" y1="120" x2="232" y2="120" stroke="#6ac3ff" stroke-width="1.8" marker-end="url(#saeArr)" />
+              <text x="188" y="109" text-anchor="middle" fill="#6ac3ff" font-size="11">W_enc + ReLU</text>
+
+              <!-- 中间: 宽稀疏字典 h(z) -->
+              <rect x="238" y="44" width="264" height="152" rx="12" fill="rgba(142,240,209,0.06)" stroke="#8ef0d1" stroke-width="1.8" />
+              <text x="370" y="66" text-anchor="middle" fill="#8ef0d1" font-size="13" font-weight="700">稀疏特征层 h(z) (65 536 维)</text>
+
+              <!-- 一排方格, 只有 2 个亮起 -->
+              <g transform="translate(263 82)">
+                <rect x="0" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="22" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="44" y="0" width="16" height="36" rx="3" fill="#ffcf72" stroke="#ffcf72" />
+                <rect x="66" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="88" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="110" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="132" y="0" width="16" height="36" rx="3" fill="#8ef0d1" stroke="#8ef0d1" />
+                <rect x="154" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="176" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <rect x="198" y="0" width="16" height="36" rx="3" fill="rgba(255,255,255,0.05)" stroke="#46587a" />
+                <text x="52" y="54" text-anchor="middle" fill="#ffcf72" font-size="10.5">“金门大桥”</text>
+                <text x="140" y="54" text-anchor="middle" fill="#8ef0d1" font-size="10.5">“自我描述”</text>
+              </g>
+              <text x="370" y="160" text-anchor="middle" fill="#b6c5e1" font-size="11">其余 99.9% 维度严格为 0</text>
+              <text x="370" y="180" text-anchor="middle" fill="#8499bd" font-size="10.5">单独调大某一格,即可因果验证它的作用</text>
+
+              <!-- 箭头2 -->
+              <line x1="504" y1="120" x2="592" y2="120" stroke="#6ac3ff" stroke-width="1.8" marker-end="url(#saeArr)" />
+              <text x="548" y="109" text-anchor="middle" fill="#6ac3ff" font-size="11">W_dec</text>
+
+              <!-- 右侧: 重建 ẑ -->
+              <rect x="598" y="84" width="124" height="72" rx="10" fill="rgba(106,195,255,0.12)" stroke="#6ac3ff" stroke-width="1.6" />
+              <text x="660" y="114" text-anchor="middle" fill="#eef4ff" font-size="13" font-weight="700">重建向量 ẑ</text>
+              <text x="660" y="135" text-anchor="middle" fill="#b6c5e1" font-size="11">4096 维 · 送回总线</text>
+            </svg>
+          </div>
+          <p class="figure__cap">第 27 章的自编码器是“宽 → 窄 → 宽”(压掉冗余);SAE 则是“窄 → 极宽且稀疏 → 窄”(把叠加在一起的方向拆回独立特征)。</p>
+        </div>
+
+        <h3>5.2 从观察到干预:Activation Steering 与归因图</h3>
+        <p>
+          拆出特征之后,检验我们有没有真正看懂的最好办法,是<strong>动手改它一次,看模型行为是否按预期变化</strong>。
+          这催生了两种很实用的激活引导(Activation Steering)手段:
+        </p>
+        <ul>
+          <li>
+            <strong>SAE 特征钳制</strong>:Anthropic 在 Claude 3 Sonnet 里用 SAE 拆出数百万条单义特征,其中一条精准对应“旧金山金门大桥”。
+            推理经过该层时,把这条特征的激活值手动调高、重构回残差流再送往下游——再问“你长什么样?”,
+            模型语言依然完全流畅,却会认真地把自己描述成横跨金门海峡的橘红色悬索桥。Google DeepMind 也开源了 <em>Gemma Scope</em>(Gemma-2 全层级 SAE 权重),让普通开发者在本地就能复现这类特征干预。
+          </li>
+          <li>
+            <strong>对比方向向量(Representation Engineering)</strong>:如果不想从头训 SAE,还有更轻的做法——
+            准备几十组对照提示(例如“诚实作答”与“刻意隐瞒”,或“简洁回答”与“冗长展开”),把模型中间层残差流分别取平均再相减,
+            就能抽出一根方向向量 <var>v</var>;推理时往残差流里加上 <var>c</var> · <var>v</var>,就能平滑地调节输出倾向。
+          </li>
+          <li>
+            <strong>归因图</strong>:把 SAE 拆出的特征再按因果关系连成网(前面讨论<a class="xref" href="chapter-22.html#22-可靠回答-幻觉证据与验证">幻觉与可靠回答</a>时提过它在排查幻觉时的用途),
+            就能看到模型写押韵诗前提前点亮的候选韵脚、多跳问答里的中间桥梁概念,以及“编一个听起来合理的答案”这条通路如何在某些问题上压过了“承认不知道”。
+          </li>
+        </ul>
+
+        <h2>6. 保持清醒:黑盒究竟打开了多少</h2>
+        <p>
+          相比过去只能把神经网络当成完全不可见的黑盒、靠改提示词和换数据试错,这几年的机制可解释性确实跨出了一大步。
+          但把兴奋收一收,有三件事依然要看清楚:
+        </p>
+        <ul>
+          <li>
+            <strong>离“源码级反编译”还很远</strong>:像 <code>mod 17</code> 模加法这样的小模型,我们已经能把算法拆得几乎一干二净;
+            但在千亿参数大模型上,SAE 仍有不可忽视的重构误差和尚未捕获的概念(研究者常称作“暗物质”),归因图也只能照亮单次前向推理的一小块主干。
+          </li>
+          <li>
+            <strong>内部实现并不唯一</strong>:哪怕两个模型在外部测试集上准确率完全一样,换了随机种子或数据配比,它们在权重里分摊电路的方式仍可能截然不同。
+          </li>
+          <li>
+            <strong>真正有价值的是“可检查、可验证”</strong>:人类至今也没有把人脑反编译成逐行源码,但这并不妨碍脑科学定位功能区、验证神经通路。
+            把模型内部一点点照亮,意义不在于把它变成手工代码,而在于当模型越来越强时,我们手里有仪器可以体检、验证和纠偏。
+          </li>
+        </ul>
+
+        <section class="summary reveal">
+          <h2>小结</h2>
+          <ul>
+            <li><strong>预测下一个 token = 压缩</strong>:最小化交叉熵就是最小化每 token 编码比特数;当状态空间远大于参数量,建立内部世界模型(如第一人称黑白棋盘、地理坐标、算术螺旋线)反而比死记词频更省参数。</li>
+            <li><strong>顿悟(Grokking)与反顿悟</strong>:准确率 100% 时交叉熵仍未归零;在 weight decay 约束下,记忆电路为了交衰减税不得不留住残差,反而养大了更省权重的泛化电路。若数据被砍小到记忆更便宜,模型还会发生反顿悟。</li>
+            <li><strong>真实长出的电路</strong>:模加法自发长出圆盘旋转与多频干涉(傅里叶时钟);2 层以上 Transformer 通过 K-Composition 长出驱动上下文学习的<strong>诱导头</strong>。</li>
+            <li><strong>近几年突破的前提</strong>:把 Transformer 看作共享线性总线(<strong>残差流</strong>),并理解了高维稀疏压缩下的<strong>特征叠加</strong>与多义神经元。</li>
+            <li><strong>四样工具</strong>:线性探针看“有没有”,激活修补验“因果”,SAE 把压缩沙漏反过来拆出单义特征,归因图与激活引导则把观察推进到了可控干预。</li>
+          </ul>
+        </section>
+
+        <h2>动手与思考</h2>
+        <div class="quiz reveal">
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 1:为什么说“最小化下一个 token 的交叉熵”会逼模型建出世界模型,而不是只背词频?</summary>
+            <div class="quiz__a">
+              <p>交叉熵 −log<sub>2</sub> p 在信息论里就是编码真实下一个 token 所需的比特数。当文本来自复杂规则(侦探线索、代码执行、棋局),表面词频的压缩率很快见底;而世界的状态组合数远大于模型有限的参数量,硬背查表放不下,重建背后的生成规则反而成了压低损失的最低成本路径。</p>
+            </div>
+          </details>
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 2:训练集准确率早就 100% 了,为什么交叉熵的梯度还没有消失?</summary>
+            <div class="quiz__a">
+              <p>准确率只看 <code>argmax</code>,正确类别得分比第二名高 0.1 就已经是 100%;但交叉熵 <code>log(1 + Σ exp(z_j - z_c*))</code> 只有在得分差趋向 +∞ 时才严格为 0。只要权重有限,残差梯度就一直存在——没有 weight decay 时它会把权重一路推大到浮点下溢(Softmax Collapse),把模型锁死在死记硬背里。</p>
+            </div>
+          </details>
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 3:DeepMind 的「反顿悟(Ungrokking)」实验说明了什么?</summary>
+            <div class="quiz__a">
+              <p>把已经学会通用电路的模型拿来,把训练集砍小到临界值以下继续带着 weight decay 训练,模型会主动拆掉通用电路、退回死记硬背。这说明优化器并没有天然偏爱“数学规律”,它只在意在当前训练集上哪套电路付出的权重代价更低。</p>
+            </div>
+          </details>
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 4:为什么 1 层纯注意力模型学不会诱导头,而 2 层模型会突然学会?</summary>
+            <div class="quiz__a">
+              <p>完成 <code>[A][B] … [A] → [B]</code> 需要两步接力:第 1 层的前驱搬运头把 <code>A</code> 写进紧随其后的 <code>B</code> 的残差流里充当标签,第 2 层的诱导头才能拿着后面的 <code>A</code> 去匹配带有该标签的 Key,从而锁定并复制 <code>B</code>。这种跨层 K-Composition 单层网络物理上拼不出来。</p>
+            </div>
+          </details>
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 5:同样叫“自编码器”,第 27 章的自编码器和本章的 SAE 结构上有什么相反的地方?</summary>
+            <div class="quiz__a">
+              <p>第 27 章的自编码器是“宽 → 窄瓶颈 → 宽”,目的是把高维冗余数据压小;本章的 SAE 面对的是已经被特征叠加压挤在一起的残差流,所以反过来做成“窄 → 极宽且强迫稀疏(L1 惩罚) → 窄”,目的是把叠加在几千维里的众多概念拆回彼此独立的单义特征。</p>
+            </div>
+          </details>
+          <details class="quiz__item">
+            <summary class="quiz__q">问题 6(动手):在实验台先后跑完 <code>wd = 1.2</code>、<code>wd = 0</code> 和「砍题续训(反顿悟)」,紫色的权重 L2 曲线分别怎么走?</summary>
+            <div class="quiz__a">
+              <p><code>wd = 0</code> 时权重 L2 持续上升、测试准确率停在低位;<code>wd = 1.2</code> 时权重 L2 在背题阶段上升,随着测试准确率拉起而见顶回落,同时隐藏神经元权重长出清晰正弦波;点「砍题续训」后权重 L2 进一步下降,模型抛弃通用电路、测试准确率也随之跌落。</p>
+            </div>
+          </details>
+        </div>
+
+        <div class="summary reveal" style="text-align:center">
+          <h2>到这里,全书的番外拼图全部落位</h2>
+          <p>
+            第七部分五章从不同角度补上了主线之外的视野:机器学习全景、无监督与自监督、经典树模型、从沙子到芯片的物理底层,
+            以及这一章打开权重向里看的机制探索。从一粒硅里的开关,到能自己长出内部规律的大模型,
+            希望这本书留给你的不只是一份术语清单,而是一套遇到任何新模型都能慢慢拆开的思考习惯。
+          </p>
+          <p style="margin-top:1.4rem"><a class="button button--primary" href="index.html">返回目录 / 重读某章</a></p>
+        </div>
+      </div>
+    </main>
+
+    <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
+  </body>
+</html>

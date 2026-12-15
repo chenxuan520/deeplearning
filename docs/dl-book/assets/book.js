@@ -39,7 +39,8 @@
     { num: "26", title: "机器学习全景图", file: "chapter-26.html", part: "第七部分 · 番外" },
     { num: "27", title: "无监督与自监督学习", file: "chapter-27.html", part: "第七部分 · 番外" },
     { num: "28", title: "经典机器学习:决策树与随机森林", file: "chapter-28.html", part: "第七部分 · 番外" },
-    { num: "29", title: "从沙子到 CPU/GPU", file: "chapter-29.html", part: "第七部分 · 番外" }
+    { num: "29", title: "从沙子到 CPU/GPU", file: "chapter-29.html", part: "第七部分 · 番外" },
+    { num: "30", title: "打开黑盒:模型内部发生了什么", file: "chapter-30.html", part: "第七部分 · 番外" }
   ];
 
   var STORAGE_LAST = "dlbook:last";
