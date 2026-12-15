@@ -552,7 +552,7 @@ for (int i = 0; i &lt; feature_dim_; i++)
         <p>
           关键在于:这块 Block 的<strong>输入和输出形状完全一样</strong>(都是“一串词向量”)。
           所以它能像乐高一样<strong>一块叠一块</strong>:堆 6 块、12 块、96 块……越深,模型能力越强。
-          这正是“GPT-3 有 96 层”这类说法的含义。
+          这正是“GPT-3 有 96 层”这类说法的含义。(也有一种近年受关注的变体不靠堆更多独立权重,而是让同一套 Block 权重反复循环转 <var>K</var> 圈,见<a class="xref" href="chapter-20.html#loop-架构looped-transformer-不加参数靠多转几圈变深">第 20 章 Loop 架构</a>。)
         </p>
 
         <div class="callout callout--warn reveal">

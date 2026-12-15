@@ -39,10 +39,9 @@
         <div class="callout callout--note reveal">
           <span class="callout__title">读前须知:这是一篇“往里看”的番外</span>
           <p>
-            和<a class="xref" href="chapter-27.html">第 27 章</a>、<a class="xref" href="chapter-29.html">第 29 章</a>一样,
-            这一章偏向机制与直觉,没有对应的 <code>src/</code> C++ 源码。但它和你学过的每一块地基都紧紧相连:
+            这一章不再教你新模型结构,而是打开训好的权重与激活向量向里看。但它和你学过的每一块地基都紧紧相连:
             <a class="xref" href="chapter-04.html#32-交叉熵-衡量两个概率的差距这才是损失">交叉熵</a>、<a class="xref" href="chapter-10.html#4-l2-正则--weight-decay-别让权重太嚣张">weight decay</a>、<a class="xref" href="chapter-17.html#1-一句话直觉-注意力就是按相关性加权平均">注意力</a>与<a class="xref" href="chapter-18.html#1-残差连接-给信息和梯度修一条高速公路">残差连接</a>、<a class="xref" href="chapter-27.html#4-自编码器-用神经网络做压缩重建">自编码器</a>,在这里都会以意想不到的方式重新汇合。
-            第 2 节还配了一个在浏览器里真实从零训练的<strong>顿悟实验台</strong>。
+            第 2 节既配了浏览器实时训练的<strong>顿悟实验台</strong>,仓库 <code>src/demo/grokking/</code> 里也自带用自研 C++ <code>MiniTransformerLM</code> 跑通顿悟与反顿悟的完整源码。
           </p>
         </div>
 
@@ -435,6 +434,20 @@
         <div class="figure reveal">
           <div data-lab="grokking-demo"></div>
           <p class="figure__cap">浏览器本地实算 <code>(a + b) mod 17</code>(共 289 道题,默认取 55% 训练、45% 测试)。</p>
+        </div>
+        <div class="callout callout--tip reveal">
+          <span class="callout__title">在仓库里用真实 C++ Transformer 跑一遍</span>
+          <p>
+            想复现 OpenAI / Nanda 论文里的 <strong>Decoder-only Transformer 版顿悟</strong>(输入序列 <code>[a, b, =] → c</code>,仅对 <code>=</code> 位置算交叉熵,AdamW 解耦权重衰减),可以直接在 <code>src/</code> 下用 Release 模式跑仓库自带的 <code>grokking</code> 示例(详见 <code>docs/grokking-demo.md</code>):
+          </p>
+          <pre class="code-walk__code" style="margin:0.6rem 0"><code>cd src &amp;&amp; ./build.sh false Release
+# 约 1 分钟: (a+b) mod 31 测试集冲到 ~99% 并输出 DFT 频谱
+./bin/grokking
+# 顿悟后砍题续训,复现反顿悟(测试准确率跌回 ~6%)
+./bin/grokking --ungrok-epochs 600 --ungrok-samples 40</code></pre>
+          <p style="margin-bottom:0">
+            实测 600 步内测试准确率可从 <code>3.6%</code> 跃升至 <strong>99.2%</strong>,权重 L2 范数见顶回落(<code>16.7 → 13.6</code>),词嵌入前 5 个傅里叶频率独占 <strong>95.3%</strong> 能量;触发砍题续训后,L2 进一步跌至 <code>12.4</code>,傅里叶纯度被拆回 <code>67.6%</code>,测试准确率回落到 <code>6.2%</code>。
+          </p>
         </div>
 
         <h2>3. 权重里长出了什么:傅里叶时钟与诱导头</h2>

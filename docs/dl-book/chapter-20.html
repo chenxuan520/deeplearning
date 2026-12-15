@@ -1408,6 +1408,99 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <p class="calc-table__cap">一句话:GRPO 用“多采样几次”换掉了“多养一个评论家”。</p>
         </div>
 
+        <h3 data-level="optional">Loop 架构(Looped Transformer):不加参数,靠“多转几圈”变深</h3>
+        <p>
+          上面讲的推理模型,是让模型在<strong>输出端多吐文字(思维链 CoT)</strong>来换取更多推理算力。
+          还有一条同样受关注的新路线,是把“多想几步”直接挪进模型内部——<span class="term">Loop 架构(Looped Transformer / 循环深度 Transformer)</span>。
+        </p>
+        <p>
+          常规大模型想变深,只能一路堆叠 64 层、96 层<strong>各自独立</strong>的 Block(<a class="xref" href="chapter-18.html#4-把它们拼成一块-block">第 18 章</a>),参数量随之线性暴涨。
+          Loop 架构的想法正好反过来:<strong>只保留一套较浅的共享 Block 权重,让同一个 token 的隐藏向量在里面反复“转 <var>K</var> 圈”再送给输出头</strong>:
+        </p>
+        <div class="mathblock reveal">
+          <var>h</var><sup>(k+1)</sup> = Blocks<sub>共享</sub>(<var>h</var><sup>(k)</sup> + <var>x</var><sub>embed</sub>) , &nbsp;&nbsp; <var>k</var> = 0, 1, …, <var>K</var> − 1
+          <span class="label">同一套权重循环作用 <var>K</var> 次(通常每圈把原始输入 <var>x</var><sub>embed</sub> 再注入一次,防止越转越偏)</span>
+        </div>
+
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 740 248" role="img" aria-label="三种加深思考的路线对比:标准 Transformer 堆独立权重,CoT 思维链沿序列多吐文字,Loop 架构用同一套权重循环转 K 圈">
+              <defs>
+                <marker id="loopArr" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#8ef0d1" />
+                </marker>
+                <marker id="loopArrB" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#6ac3ff" />
+                </marker>
+              </defs>
+              <text x="370" y="24" text-anchor="middle" fill="#eef4ff" font-size="15" font-weight="700">想让模型“多想几步”,三条截然不同的路线</text>
+
+              <!-- 左栏: 标准 Transformer -->
+              <rect x="18" y="44" width="218" height="188" rx="12" fill="rgba(106,195,255,0.06)" stroke="#46587a" stroke-width="1.4" />
+              <text x="127" y="68" text-anchor="middle" fill="#eef4ff" font-size="13.5" font-weight="700">① 标准 Transformer</text>
+              <rect x="64" y="84" width="126" height="24" rx="6" fill="rgba(106,195,255,0.16)" stroke="#6ac3ff" />
+              <text x="127" y="100" text-anchor="middle" fill="#eef4ff" font-size="11">Block 1 (权重 θ₁)</text>
+              <rect x="64" y="116" width="126" height="24" rx="6" fill="rgba(106,195,255,0.16)" stroke="#6ac3ff" />
+              <text x="127" y="132" text-anchor="middle" fill="#eef4ff" font-size="11">Block 2 (权重 θ₂)</text>
+              <rect x="64" y="148" width="126" height="24" rx="6" fill="rgba(106,195,255,0.16)" stroke="#6ac3ff" />
+              <text x="127" y="164" text-anchor="middle" fill="#eef4ff" font-size="11">… Block L (权重 θ_L)</text>
+              <text x="127" y="196" text-anchor="middle" fill="#b6c5e1" font-size="11">每深一层都要买一套新权重</text>
+              <text x="127" y="216" text-anchor="middle" fill="#8499bd" font-size="10.5">参数大 · 计算深度固定</text>
+
+              <!-- 中栏: CoT 推理模型 -->
+              <rect x="261" y="44" width="218" height="188" rx="12" fill="rgba(255,207,114,0.06)" stroke="#46587a" stroke-width="1.4" />
+              <text x="370" y="68" text-anchor="middle" fill="#eef4ff" font-size="13.5" font-weight="700">② 思维链 (CoT)</text>
+              <g font-size="11" text-anchor="middle">
+                <rect x="278" y="108" width="52" height="32" rx="7" fill="rgba(255,207,114,0.16)" stroke="#ffcf72" />
+                <text x="304" y="128" fill="#ffdf95">想词 1</text>
+                <rect x="344" y="108" width="52" height="32" rx="7" fill="rgba(255,207,114,0.16)" stroke="#ffcf72" />
+                <text x="370" y="128" fill="#ffdf95">想词 2</text>
+                <rect x="410" y="108" width="52" height="32" rx="7" fill="rgba(142,240,209,0.16)" stroke="#8ef0d1" />
+                <text x="436" y="128" fill="#8ef0d1">答案</text>
+              </g>
+              <line x1="330" y1="124" x2="342" y2="124" stroke="#6ac3ff" stroke-width="1.6" marker-end="url(#loopArrB)" />
+              <line x1="396" y1="124" x2="408" y2="124" stroke="#6ac3ff" stroke-width="1.6" marker-end="url(#loopArrB)" />
+              <text x="370" y="196" text-anchor="middle" fill="#b6c5e1" font-size="11">沿时间轴把中间步骤写成文字</text>
+              <text x="370" y="216" text-anchor="middle" fill="#8499bd" font-size="10.5">人类可读 · 必须经离散词表瓶颈</text>
+
+              <!-- 右栏: Loop 架构 -->
+              <rect x="504" y="44" width="218" height="188" rx="12" fill="rgba(142,240,209,0.07)" stroke="#8ef0d1" stroke-width="1.6" />
+              <text x="613" y="68" text-anchor="middle" fill="#8ef0d1" font-size="13.5" font-weight="700">③ Loop 架构 (循环深度)</text>
+              <text x="613" y="90" text-anchor="middle" fill="#8ef0d1" font-size="10.5" font-weight="700">循环 K 圈 (按难度可早停)</text>
+              <rect x="545" y="122" width="136" height="44" rx="10" fill="rgba(142,240,209,0.16)" stroke="#8ef0d1" stroke-width="1.8" />
+              <text x="613" y="142" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">共享 Block 权重 θ</text>
+              <text x="613" y="159" text-anchor="middle" fill="#8ef0d1" font-size="10.5">隐藏状态 h 反复进出</text>
+              <!-- 循环弧线 -->
+              <path d="M681 142 C708 142, 708 100, 613 100 C518 100, 518 142, 541 142" fill="none" stroke="#8ef0d1" stroke-width="2" marker-end="url(#loopArr)" />
+              <text x="613" y="196" text-anchor="middle" fill="#b6c5e1" font-size="11">不增参数,在潜空间里迭代精炼</text>
+              <text x="613" y="216" text-anchor="middle" fill="#8ef0d1" font-size="10.5">省参数显存 · 推理时灵活加深度</text>
+            </svg>
+          </div>
+          <p class="figure__cap">标准模型靠堆新层换深度,CoT 靠多写字换算力,Loop 架构让同一套权重转圈,把参数量与深度解耦。</p>
+        </div>
+
+        <p>
+          从早期的 Universal Transformer,到近年的 Huginn-3.5B、Ouro 等循环深度大模型,Loop 架构最有吸引力的地方有两点:
+        </p>
+        <ul>
+          <li>
+            <strong>用更小参数撬动更深推理</strong>:常规架构里参数量和深度强绑定;Loop 架构把它们解耦后,
+            一个只有几 B 物理参数的模型循环 4 圈,在多步逻辑、算法推导上的有效深度就能逼近参数量数倍于它的传统模型,对端侧显存特别友好。
+          </li>
+          <li>
+            <strong>在连续潜空间里“暗中思考” + 按难度早停</strong>:思维链(CoT)每走一步都得把几千维的想法硬压成一个离散词再重新读回来;
+            Loop 架构直接在高维连续隐藏向量里反复修改草稿,且可以配一个门控(Adaptive Computation)实现<strong>简单题转 1–2 圈直接交卷,难题多转几圈</strong>。
+          </li>
+        </ul>
+        <div class="callout callout--note reveal">
+          <span class="callout__title">清醒看代价:省的是参数显存,不是推理算力</span>
+          <p>
+            Loop 架构并不是免费的午餐。首先,<strong>循环 <var>K</var> 圈意味着每个 token 的前向计算量就是 <var>K</var> 倍</strong>(延迟也会线性拉长),
+            它省下的是权重存储与搬运开销,而不是 FLOPs;其次,同一套权重反复作用容易让隐藏状态分布漂移、训练反向传播更难稳住(常需截断反传或每圈重新注入原始输入)。
+            另外,它和 CoT 不是替代关系:<strong>CoT 擅长输出人类可检查、可调工具的显式步骤,Loop 擅长用更少参数补强内部隐式深度</strong>,两者完全可以叠加使用。
+          </p>
+        </div>
+
         <h3>多模态:不只吃文字</h3>
         <p>
           <span class="term">多模态(multimodal)</span>模型(GPT-4V、Gemini、Qwen-VL 等)能同时处理图、音、视频和文字。
