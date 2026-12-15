@@ -48,7 +48,7 @@
         <section class="objectives reveal">
           <h2>读完这一章,你会明白</h2>
           <ul>
-            <li>为什么“预测下一个 token”等价于极限压缩,以及它如何逼出棋盘、地图与数轴等内部世界模型;</li>
+            <li>为什么“预测下一个 token”在信息论上等价于极限无损压缩(<strong>压缩即智能</strong>),以及它如何逼出棋盘、地图与数轴等内部世界模型;</li>
             <li><strong>顿悟(Grokking)</strong>为什么会在训练准确率早早 100% 之后发生,以及为什么砍小数据集反而会出现<strong>反顿悟(Ungrokking)</strong>;</li>
             <li>两个已经被完整拆解出来的内部电路:模加法的<strong>傅里叶时钟</strong>,以及需要两层接力的<strong>诱导头</strong>;</li>
             <li>为什么黑盒研究近几年才真正推进:Transformer 的<strong>残差流</strong>总线视角,以及打破“一神经元一概念”的<strong>特征叠加</strong>;</li>
@@ -169,6 +169,31 @@
             </svg>
           </div>
           <p class="figure__cap">预测下一个 token 看似只是“续写”,但它其实是一个极严苛的压缩目标:每一步降损都在逼模型放弃表面记忆、寻找生成规律。</p>
+        </div>
+
+        <h4>「压缩即智能」(Compression is Intelligence)</h4>
+        <p>
+          上面这套推导,正是 AI 与信息论里那句著名论断——<span class="term">压缩即智能(Compression is Intelligence)</span>——的数学内核。
+          想看透它,可以对比两份文件:把圆周率 π 的前十亿位数字或百年行星轨道表逐字抄下来,要占去海量空间;
+          但如果你真正看懂了背后的规律,几行级数公式或牛顿引力方程就能把整份数据分毫不差地重新算出来。
+          在理论上,一段数据能达到的极限无损压缩长度(柯尔莫哥洛夫复杂度),恰好就是生成它的最短程序长度。
+        </p>
+        <p>
+          这并不是大模型时代才冒出来的口号,而是一条延续了几十年的思想脉络:
+          2006 年,研究者马库斯·胡特(Marcus Hutter)设立了 <strong>Hutter Prize</strong>(最初压缩 100 MB 英文维基百科,后扩展至 1 GB)——赌的就是谁能把人类百科无损压得最小,谁就离通用智能越近;
+          大模型兴起后,OpenAI 联合创始人 Ilya Sutskever 也常用“把世界语料压进有限权重”来解释为何单纯预测下一个 token 会长出理解与推理;
+          2023 年 DeepMind 在论文 <em>Language Modeling Is Compression</em> 里更直接做了一次实测:
+          把预训练语言模型接上算术编码当无损压缩器,不仅文本压缩率甩开 <code>gzip</code>,连直接压图像和音频都能击败专用的 <code>PNG</code> 和 <code>FLAC</code>。
+          后面第 2 节看到的<strong>顿悟(Grokking)</strong>,其实就是这条原则在微观权重里的现场直播——当正则化逼着网络交出最省权重的压缩包,它不得不拆掉笨重的背题查表,换上紧凑的数学算法。
+        </p>
+        <div class="callout callout--note reveal">
+          <span class="callout__title">边界:压缩解释了“理解”,但不是智能的全部</span>
+          <p style="margin-bottom:0">
+            把「压缩即智能」当成包治百病的口号同样容易走偏。
+            静态无损压缩能解释模型为什么会在权重里长出世界知识与推理规律,但它本质上是在<strong>已见数据的分布里</strong>寻找最短描述——
+            面对需要主动探索、反复试错、制定多步计划或与外部环境交互的新问题,光靠“把过去压得更紧”并不够。
+            这也是为什么大模型在预训练(极致压缩)之后,还需要<a class="xref" href="chapter-12.html#1-监督学习之外-只有好不好没有标准答案">强化学习</a>、<a class="xref" href="chapter-20.html#推理模型-先想很久再作答">推理时多步思考</a>以及<a class="xref" href="chapter-22.html#3-harness-engineering-让模型可靠做事">工具与 Harness 系统</a>把智能补齐。
+          </p>
         </div>
 
         <h3>1.3 这不是哲学猜想:已经在真实激活向量里找到的证据</h3>
@@ -896,7 +921,7 @@
         <section class="summary reveal">
           <h2>小结</h2>
           <ul>
-            <li><strong>预测下一个 token = 压缩</strong>:最小化交叉熵就是最小化每 token 编码比特数;当状态空间远大于参数量,建立内部世界模型(如第一人称黑白棋盘、地理坐标、算术螺旋线)反而比死记词频更省参数。</li>
+            <li><strong>预测下一个 token = 压缩(压缩即智能)</strong>:最小化交叉熵就是最小化每 token 编码比特数;当状态空间远大于参数量,建立内部世界模型(如第一人称黑白棋盘、地理坐标、算术螺旋线)反而比死记词频更省参数。</li>
             <li><strong>顿悟(Grokking)与反顿悟</strong>:准确率 100% 时交叉熵仍未归零;在 weight decay 约束下,记忆电路为了交衰减税不得不留住残差,反而养大了更省权重的泛化电路。若数据被砍小到记忆更便宜,模型还会发生反顿悟。</li>
             <li><strong>真实长出的电路</strong>:模加法自发长出圆盘旋转与多频干涉(傅里叶时钟);2 层以上 Transformer 通过 K-Composition 长出驱动上下文学习的<strong>诱导头</strong>。</li>
             <li><strong>近几年突破的前提</strong>:把 Transformer 看作共享线性总线(<strong>残差流</strong>),并理解了高维稀疏压缩下的<strong>特征叠加</strong>与多义神经元。</li>
