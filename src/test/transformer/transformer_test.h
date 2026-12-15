@@ -950,3 +950,96 @@ TEST(MiniTransformerLM, TrainTwoBlockDecoderCharacterModel) {
              CharacterTokenizer::SUCCESS);
   MUST_TRUE(generated_text == "abcabcab", "two block decoder generation mismatch");
 }
+
+TEST(TransformerTest, MiniTransformerLMAdamWWeightDecayAndNoLayerNorm) {
+  auto matrix_norm_sq = [](const vector<vector<double>> &mat) {
+    double s = 0.0;
+    for (const auto &row : mat) {
+      for (double v : row) {
+        s += v * v;
+      }
+    }
+    return s;
+  };
+  auto total_weight_l2 = [&](const MiniTransformerLM &lm) {
+    double s = matrix_norm_sq(lm.token_embedding().embedding_table()) +
+               matrix_norm_sq(lm.output_weight());
+    for (const auto &b : lm.decoder().blocks()) {
+      s += matrix_norm_sq(b.self_attention().query_weight()) +
+           matrix_norm_sq(b.self_attention().key_weight()) +
+           matrix_norm_sq(b.self_attention().value_weight()) +
+           matrix_norm_sq(b.self_attention().output_weight()) +
+           matrix_norm_sq(b.feed_forward_weight_1()) +
+           matrix_norm_sq(b.feed_forward_weight_2());
+    }
+    return sqrt(s);
+  };
+
+  // Tiny mod-5 addition dataset: [a, +, b, =] -> (a + b) mod 5
+  const int P = 5;
+  vector<vector<int>> inputs;
+  vector<int> targets;
+  for (int a = 0; a < P; a++) {
+    for (int b = 0; b < P; b++) {
+      inputs.push_back({a, P, b, P + 1});
+      targets.push_back((a + b) % P);
+    }
+  }
+  vector<int> ignore_prefix(inputs.size(), 3);
+
+  auto make_cfg = [&](double wd) {
+    MiniTransformerLM::Config cfg;
+    cfg.vocab_size_ = P + 2;
+    cfg.model_dim_ = 8;
+    cfg.head_num_ = 2;
+    cfg.feed_forward_dim_ = 16;
+    cfg.block_num_ = 1;
+    cfg.rand_seed_ = 7;
+    cfg.max_context_size_ = 4;
+    cfg.backbone_type_ = MiniTransformerLM::BACKBONE_DECODER;
+    cfg.use_positional_encoding_ = true;
+    cfg.scale_embedding_ = true;
+    cfg.use_layer_norm_ = false;
+    cfg.block_learning_rate_scale_ = 1.0;
+    cfg.weight_decay_ = wd;
+    cfg.adam_beta2_ = 0.98;
+    return cfg;
+  };
+
+  MiniTransformerLM lm_no_wd;
+  MUST_EQUAL(lm_no_wd.Init(make_cfg(0.0)), MiniTransformerLM::SUCCESS);
+  MUST_TRUE(!lm_no_wd.use_layer_norm(), "use_layer_norm should be false");
+  MUST_EQUAL(lm_no_wd.TrainNextTokenBatch(inputs, targets, inputs.size(),
+                                          nullptr, 100, 0.005, nullptr, nullptr,
+                                          ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+
+  MiniTransformerLM lm_wd;
+  MUST_EQUAL(lm_wd.Init(make_cfg(0.5)), MiniTransformerLM::SUCCESS);
+  double loss_before = 0.0, loss_after = 0.0;
+  MUST_EQUAL(lm_wd.CalcNextTokenLoss(inputs, targets, loss_before, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_wd.TrainNextTokenBatch(inputs, targets, inputs.size(), nullptr,
+                                       100, 0.005, nullptr, nullptr,
+                                       ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_wd.CalcNextTokenLoss(inputs, targets, loss_after, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_TRUE(loss_after < loss_before * 0.5,
+            "no-LN AdamW transformer loss should decrease");
+  MUST_TRUE(total_weight_l2(lm_wd) < total_weight_l2(lm_no_wd),
+            "decoupled weight decay should reduce total weight L2 norm");
+
+  // Parallel training with no-LN and AdamW must match single-threaded path
+  MiniTransformerLM lm_par;
+  MUST_EQUAL(lm_par.Init(make_cfg(0.5)), MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_par.TrainNextTokenBatchParallel(
+                 inputs, targets, inputs.size(), 2, nullptr, 100, 0.005,
+                 nullptr, nullptr, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  double loss_par = 0.0;
+  MUST_EQUAL(lm_par.CalcNextTokenLoss(inputs, targets, loss_par, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_TRUE(fabs(loss_par - loss_after) < 1e-6,
+            "parallel no-LN AdamW loss should match single-threaded");
+}

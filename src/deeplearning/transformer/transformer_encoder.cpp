@@ -124,6 +124,19 @@ void TransformerEncoder::AddGradientsFrom(const TransformerEncoder &source) {
 
 void TransformerEncoder::set_random_seed(int seed) { rand_seed_ = seed; }
 
+void TransformerEncoder::set_use_layer_norm(bool use_layer_norm) {
+  for (auto &block : blocks_) {
+    block.set_use_layer_norm(use_layer_norm);
+  }
+}
+
+void TransformerEncoder::SetOptimizerHyperParams(double weight_decay,
+                                                 double beta1, double beta2) {
+  for (auto &block : blocks_) {
+    block.SetOptimizerHyperParams(weight_decay, beta1, beta2);
+  }
+}
+
 TransformerBlock *TransformerEncoder::mutable_block(int index) {
   if (!is_init_ || index < 0 ||
       index >= static_cast<int>(blocks_.size())) {

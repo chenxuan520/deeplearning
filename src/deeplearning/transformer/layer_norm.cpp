@@ -143,6 +143,12 @@ void LayerNorm::ApplyGradient(double learning_rate, double gradient_scale) {
   ClearGradients();
 }
 
+void LayerNorm::SetOptimizerHyperParams(double weight_decay, double beta1,
+                                        double beta2) {
+  scale_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  bias_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+}
+
 void LayerNorm::ClearGradients() {
   grad_scale_.assign(feature_dim_, 0.0);
   grad_bias_.assign(feature_dim_, 0.0);

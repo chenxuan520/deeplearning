@@ -296,6 +296,14 @@ void SelfAttention::AddGradientsFrom(const SelfAttention &source) {
 
 void SelfAttention::set_random_seed(int seed) { rand_seed_ = seed; }
 
+void SelfAttention::SetOptimizerHyperParams(double weight_decay, double beta1,
+                                            double beta2) {
+  query_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  key_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  value_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  output_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+}
+
 SelfAttention::RC SelfAttention::set_query_weight(const Matrix &weight) {
   auto rc = ValidateWeight(weight, "set_query_weight");
   if (rc != SUCCESS) {

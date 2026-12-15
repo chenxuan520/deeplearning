@@ -47,7 +47,10 @@ public:
     BackboneType backbone_type_ = BACKBONE_ENCODER;
     bool use_positional_encoding_ = true;
     bool scale_embedding_ = true;
+    bool use_layer_norm_ = true;
     double block_learning_rate_scale_ = 0.1;
+    double weight_decay_ = 0.0;
+    double adam_beta2_ = 0.999;
   };
 
   enum RC {
@@ -140,8 +143,11 @@ public:
   void set_backbone_type(BackboneType backbone_type);
   void set_use_positional_encoding(bool use_positional_encoding);
   void set_scale_embedding(bool scale_embedding);
+  void set_use_layer_norm(bool use_layer_norm);
   void set_max_context_size(int max_context_size);
   void set_block_learning_rate_scale(double scale);
+  void set_weight_decay(double weight_decay);
+  void set_adam_beta2(double beta2);
   RC set_output_weight(const Matrix &weight);
   RC set_output_bias(const std::vector<double> &bias);
 
@@ -160,8 +166,11 @@ public:
   BackboneType backbone_type() const;
   bool use_positional_encoding() const;
   bool scale_embedding() const;
+  bool use_layer_norm() const;
   int max_context_size() const;
   double block_learning_rate_scale() const;
+  double weight_decay() const;
+  double adam_beta2() const;
   Config config() const;
   const Matrix &output_weight() const;
   const std::vector<double> &output_bias() const;
@@ -203,10 +212,13 @@ private:
   BackboneType backbone_type_ = BACKBONE_ENCODER;
   bool use_positional_encoding_ = true;
   bool scale_embedding_ = true;
+  bool use_layer_norm_ = true;
   // Extra learning-rate multiplier for the Transformer blocks. Adam already
   // normalizes per-parameter step sizes, so this defaults to 1.0 (off); it is
   // kept only as an optional knob and is still persisted for compatibility.
   double block_learning_rate_scale_ = 1.0;
+  double weight_decay_ = 0.0;
+  double adam_beta2_ = 0.999;
   Matrix output_weight_;
   std::vector<double> output_bias_;
   Matrix grad_output_weight_;

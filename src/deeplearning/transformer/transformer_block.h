@@ -32,6 +32,9 @@ public:
   void ClearGradients();
 
   void set_random_seed(int seed);
+  void set_use_layer_norm(bool use_layer_norm);
+  void SetOptimizerHyperParams(double weight_decay, double beta1 = 0.9,
+                               double beta2 = 0.999);
   RC set_feed_forward_weight_1(const Matrix &weight);
   RC set_feed_forward_bias_1(const std::vector<double> &bias);
   RC set_feed_forward_weight_2(const Matrix &weight);
@@ -50,6 +53,7 @@ public:
   const std::vector<double> &feed_forward_bias_2() const;
   double depth_residual_scale() const;
   bool depth_residual_trainable() const;
+  bool use_layer_norm() const;
   std::string err_msg();
 
 private:
@@ -95,6 +99,7 @@ private:
   std::vector<double> grad_depth_residual_scale_;
   TensorOptimizer depth_residual_optimizer_;
   bool depth_residual_trainable_ = false;
+  bool use_layer_norm_ = true;
   std::string err_msg_;
   bool is_init_ = false;
 };

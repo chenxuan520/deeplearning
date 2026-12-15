@@ -127,7 +127,8 @@ bool CopyBlockParameters(const TransformerBlock &source,
              source.feed_forward_norm().bias()) == LayerNorm::SUCCESS &&
          target.set_depth_residual(source.depth_residual_scale(),
                                    source.depth_residual_trainable()) ==
-             TransformerBlock::SUCCESS;
+             TransformerBlock::SUCCESS &&
+         (target.set_use_layer_norm(source.use_layer_norm()), true);
 }
 
 } // namespace
@@ -154,7 +155,10 @@ MiniTransformerLM::RC MiniTransformerLM::Init(const Config &config) {
   backbone_type_ = config.backbone_type_;
   use_positional_encoding_ = config.use_positional_encoding_;
   scale_embedding_ = config.scale_embedding_;
+  use_layer_norm_ = config.use_layer_norm_;
   block_learning_rate_scale_ = config.block_learning_rate_scale_;
+  weight_decay_ = config.weight_decay_ < 0.0 ? 0.0 : config.weight_decay_;
+  adam_beta2_ = config.adam_beta2_;
   train_rng_.seed(static_cast<std::mt19937::result_type>(rand_seed_));
   sample_rng_.seed(static_cast<std::mt19937::result_type>(rand_seed_));
 
@@ -175,6 +179,13 @@ MiniTransformerLM::RC MiniTransformerLM::Init(const Config &config) {
     err_msg_ = decoder_.err_msg();
     return INVALID_DATA;
   }
+  encoder_.set_use_layer_norm(use_layer_norm_);
+  decoder_.set_use_layer_norm(use_layer_norm_);
+  output_weight_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  output_bias_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  embedding_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  encoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+  decoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
 
   output_weight_.assign(vocab_size_, std::vector<double>(model_dim_, 0));
   output_bias_.assign(vocab_size_, 0);
@@ -209,7 +220,10 @@ MiniTransformerLM::RC MiniTransformerLM::Init(int vocab_size, int model_dim,
   config.backbone_type_ = backbone_type_;
   config.use_positional_encoding_ = use_positional_encoding_;
   config.scale_embedding_ = scale_embedding_;
+  config.use_layer_norm_ = use_layer_norm_;
   config.block_learning_rate_scale_ = block_learning_rate_scale_;
+  config.weight_decay_ = weight_decay_;
+  config.adam_beta2_ = adam_beta2_;
   return Init(config);
 }
 
@@ -1132,12 +1146,36 @@ void MiniTransformerLM::set_scale_embedding(bool scale_embedding) {
   scale_embedding_ = scale_embedding;
 }
 
+void MiniTransformerLM::set_use_layer_norm(bool use_layer_norm) {
+  use_layer_norm_ = use_layer_norm;
+  encoder_.set_use_layer_norm(use_layer_norm_);
+  decoder_.set_use_layer_norm(use_layer_norm_);
+}
+
 void MiniTransformerLM::set_max_context_size(int max_context_size) {
   max_context_size_ = max_context_size < 0 ? 0 : max_context_size;
 }
 
 void MiniTransformerLM::set_block_learning_rate_scale(double scale) {
   block_learning_rate_scale_ = scale;
+}
+
+void MiniTransformerLM::set_weight_decay(double weight_decay) {
+  weight_decay_ = weight_decay < 0.0 ? 0.0 : weight_decay;
+  output_weight_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  output_bias_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  embedding_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  encoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+  decoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+}
+
+void MiniTransformerLM::set_adam_beta2(double beta2) {
+  adam_beta2_ = beta2;
+  output_weight_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  output_bias_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  embedding_optimizer_.SetHyperParams(weight_decay_, 0.9, adam_beta2_);
+  encoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+  decoder_.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
 }
 
 MiniTransformerLM::RC MiniTransformerLM::set_output_weight(const Matrix &weight) {
@@ -1199,11 +1237,17 @@ bool MiniTransformerLM::use_positional_encoding() const {
 
 bool MiniTransformerLM::scale_embedding() const { return scale_embedding_; }
 
+bool MiniTransformerLM::use_layer_norm() const { return use_layer_norm_; }
+
 int MiniTransformerLM::max_context_size() const { return max_context_size_; }
 
 double MiniTransformerLM::block_learning_rate_scale() const {
   return block_learning_rate_scale_;
 }
+
+double MiniTransformerLM::weight_decay() const { return weight_decay_; }
+
+double MiniTransformerLM::adam_beta2() const { return adam_beta2_; }
 
 MiniTransformerLM::Config MiniTransformerLM::config() const {
   Config config;
@@ -1217,7 +1261,10 @@ MiniTransformerLM::Config MiniTransformerLM::config() const {
   config.backbone_type_ = backbone_type_;
   config.use_positional_encoding_ = use_positional_encoding_;
   config.scale_embedding_ = scale_embedding_;
+  config.use_layer_norm_ = use_layer_norm_;
   config.block_learning_rate_scale_ = block_learning_rate_scale_;
+  config.weight_decay_ = weight_decay_;
+  config.adam_beta2_ = adam_beta2_;
   return config;
 }
 

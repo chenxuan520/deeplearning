@@ -31,6 +31,8 @@ public:
   void ClearGradients();
 
   void set_random_seed(int seed);
+  void SetOptimizerHyperParams(double weight_decay, double beta1 = 0.9,
+                               double beta2 = 0.999);
   RC set_query_weight(const Matrix &weight);
   RC set_key_weight(const Matrix &weight);
   RC set_value_weight(const Matrix &weight);

@@ -30,6 +30,9 @@ public:
   void ClearGradients();
 
   void set_random_seed(int seed);
+  void set_use_layer_norm(bool use_layer_norm);
+  void SetOptimizerHyperParams(double weight_decay, double beta1 = 0.9,
+                               double beta2 = 0.999);
   TransformerBlock *mutable_block(int index);
   const std::vector<TransformerBlock> &blocks() const;
   std::string err_msg();

@@ -30,6 +30,8 @@ public:
 
   RC set_scale(const std::vector<double> &scale);
   RC set_bias(const std::vector<double> &bias);
+  void SetOptimizerHyperParams(double weight_decay, double beta1 = 0.9,
+                               double beta2 = 0.999);
 
   std::string err_msg();
   const std::vector<double> &scale() const;

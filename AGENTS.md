@@ -27,6 +27,7 @@
   - `mini_lm`：小型基座模型 CLI（默认字符级，也支持 `--tokenizer word` 词级续写；`init`/`train`/`generate`/`info` 四段式；`train` 还支持 `--sft-file` 问答 SFT，只对回答计 loss），见 `docs/mini-lm-demo.md`
   - `optimizer_bench`：不同 optimizer 在 MNIST 上的对比 benchmark
     （SGD / Momentum / Adam / AdamW / RMSProp / Adam+CosineLR）
+  - `grokking`：基于 `MiniTransformerLM`（Decoder-only + AdamW 解耦权重衰减）复现模加法顿悟（Grokking）、傅里叶频谱与反顿悟（Ungrokking），见 `docs/grokking-demo.md`
   - `kv_sharing` / `speculative_decode`：第 19/21 章配套标准库实验，见 `src/demo/inference_lab/README.md`；运行包含数值与概率正确性自检。
 - 测试位于 `src/test/` 下。
 
@@ -175,6 +176,7 @@
   - 井字棋 Q-learning：`src/bin/rl_tictactoe`（来自 `src/demo/rl_tictactoe/CMakeLists.txt`）
   - word2vec 词向量训练：`src/bin/word2vec`（来自 `src/demo/word2vec/CMakeLists.txt`）
   - 小型基座模型 CLI：`src/bin/mini_lm`（来自 `src/demo/mini_lm/CMakeLists.txt`）
+  - 模加法顿悟演示：`src/bin/grokking`（来自 `src/demo/grokking/CMakeLists.txt`）
 
 ### 运行
 

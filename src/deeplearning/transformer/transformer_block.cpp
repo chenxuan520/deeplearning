@@ -117,9 +117,14 @@ TransformerBlock::Forward(const Matrix &input, Matrix &output,
     }
   }
 
-  if (attention_norm_.Forward(last_residual_1_, last_norm_1_) != LayerNorm::SUCCESS) {
-    err_msg_ = attention_norm_.err_msg();
-    return INVALID_DATA;
+  if (use_layer_norm_) {
+    if (attention_norm_.Forward(last_residual_1_, last_norm_1_) !=
+        LayerNorm::SUCCESS) {
+      err_msg_ = attention_norm_.err_msg();
+      return INVALID_DATA;
+    }
+  } else {
+    last_norm_1_ = last_residual_1_;
   }
 
   last_feed_forward_hidden_linear_.assign(last_norm_1_.size(),
@@ -147,10 +152,14 @@ TransformerBlock::Forward(const Matrix &input, Matrix &output,
     }
   }
 
-  if (feed_forward_norm_.Forward(last_residual_2_, last_core_output_) !=
-      LayerNorm::SUCCESS) {
-    err_msg_ = feed_forward_norm_.err_msg();
-    return INVALID_DATA;
+  if (use_layer_norm_) {
+    if (feed_forward_norm_.Forward(last_residual_2_, last_core_output_) !=
+        LayerNorm::SUCCESS) {
+      err_msg_ = feed_forward_norm_.err_msg();
+      return INVALID_DATA;
+    }
+  } else {
+    last_core_output_ = last_residual_2_;
   }
   const double scale = depth_residual_scale_[0];
   if (scale == 0.0) {
@@ -212,11 +221,15 @@ TransformerBlock::BackwardAccumulate(const Matrix &grad_output,
   }
 
   Matrix grad_residual_2;
-  if (feed_forward_norm_.BackwardAccumulate(grad_core_output,
-                                             grad_residual_2) !=
-      LayerNorm::SUCCESS) {
-    err_msg_ = feed_forward_norm_.err_msg();
-    return INVALID_DATA;
+  if (use_layer_norm_) {
+    if (feed_forward_norm_.BackwardAccumulate(grad_core_output,
+                                               grad_residual_2) !=
+        LayerNorm::SUCCESS) {
+      err_msg_ = feed_forward_norm_.err_msg();
+      return INVALID_DATA;
+    }
+  } else {
+    grad_residual_2 = grad_core_output;
   }
 
   Matrix grad_norm_1 = grad_residual_2;
@@ -254,10 +267,14 @@ TransformerBlock::BackwardAccumulate(const Matrix &grad_output,
   }
 
   Matrix grad_residual_1;
-  if (attention_norm_.BackwardAccumulate(grad_norm_1, grad_residual_1) !=
-      LayerNorm::SUCCESS) {
-    err_msg_ = attention_norm_.err_msg();
-    return INVALID_DATA;
+  if (use_layer_norm_) {
+    if (attention_norm_.BackwardAccumulate(grad_norm_1, grad_residual_1) !=
+        LayerNorm::SUCCESS) {
+      err_msg_ = attention_norm_.err_msg();
+      return INVALID_DATA;
+    }
+  } else {
+    grad_residual_1 = grad_norm_1;
   }
 
   Matrix grad_attention_output = grad_residual_1;
@@ -293,8 +310,10 @@ void TransformerBlock::ApplyGradient(double learning_rate,
   feed_forward_bias_1_optimizer_.Apply(feed_forward_bias_1_,
                                        grad_feed_forward_bias_1_,
                                        learning_rate, gradient_scale);
-  attention_norm_.ApplyGradient(learning_rate, gradient_scale);
-  feed_forward_norm_.ApplyGradient(learning_rate, gradient_scale);
+  if (use_layer_norm_) {
+    attention_norm_.ApplyGradient(learning_rate, gradient_scale);
+    feed_forward_norm_.ApplyGradient(learning_rate, gradient_scale);
+  }
   self_attention_.ApplyGradient(learning_rate, gradient_scale);
   if (depth_residual_trainable_) {
     depth_residual_optimizer_.Apply(depth_residual_scale_,
@@ -332,6 +351,24 @@ void TransformerBlock::AddGradientsFrom(const TransformerBlock &source) {
 }
 
 void TransformerBlock::set_random_seed(int seed) { rand_seed_ = seed; }
+
+void TransformerBlock::set_use_layer_norm(bool use_layer_norm) {
+  use_layer_norm_ = use_layer_norm;
+}
+
+bool TransformerBlock::use_layer_norm() const { return use_layer_norm_; }
+
+void TransformerBlock::SetOptimizerHyperParams(double weight_decay,
+                                               double beta1, double beta2) {
+  feed_forward_weight_1_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  feed_forward_bias_1_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  feed_forward_weight_2_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  feed_forward_bias_2_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  depth_residual_optimizer_.SetHyperParams(weight_decay, beta1, beta2);
+  self_attention_.SetOptimizerHyperParams(weight_decay, beta1, beta2);
+  attention_norm_.SetOptimizerHyperParams(weight_decay, beta1, beta2);
+  feed_forward_norm_.SetOptimizerHyperParams(weight_decay, beta1, beta2);
+}
 
 TransformerBlock::RC
 TransformerBlock::set_feed_forward_weight_1(const Matrix &weight) {
