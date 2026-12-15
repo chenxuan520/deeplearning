@@ -314,6 +314,11 @@
           </p>
         </div>
 
+        <div class="figure reveal">
+          <div data-lab="decision-tree-demo"></div>
+          <p class="figure__cap">亲手点画蓝/橙样本:先用「单棵决策树」把最大深度从 1 拉到 7,看它如何按 Gini 切出横平竖直的边界并为噪声点切出孤岛;再切到「随机森林」对比 15 棵树投票后的平滑效果。</p>
+        </div>
+
         <h2>4. 梯度提升树:一棵接一棵地纠错</h2>
         <p>
           随机森林是<strong>并行</strong>种一堆树再平均(Bagging);还有另一条思路正好相反——<strong>串行</strong>地一棵接一棵种,
@@ -559,9 +564,9 @@
         </div>
 
         <div class="summary reveal" style="text-align:center">
-          <h2>经典路线也看清了 · 还剩最后一块拼图</h2>
+          <h2>经典路线也看清了</h2>
           <p>
-            这一章补的是深度学习之外的经典模型路线。第七部分的最后一块拼图往下再挖一层:
+            这一章补的是深度学习之外的经典模型路线。下一章往下再挖一层:
             看看这些算法最终跑在什么样的机器上——<a class="xref" href="chapter-29.html">从沙子到 CPU/GPU</a>。
           </p>
           <p style="margin-top:1.4rem"><a class="button button--primary" href="chapter-29.html">继续 · 从沙子到 CPU/GPU</a></p>
@@ -570,5 +575,6 @@
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

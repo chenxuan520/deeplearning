@@ -3222,6 +3222,714 @@
     resetModel();
   }
 
+  /* ===================== 15. 第 27 章 K-means 聚类实验台 ===================== */
+  function initKmeansDemo(root) {
+    var COLORS = ["#6ac3ff", "#8ef0d1", "#ffcf72", "#ff8fa3", "#8b7bff"];
+    var W = 480, H = 310, PAD = 22;
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <label>预设数据' +
+      '      <select data-km="preset" style="width:100%;margin-top:0.25rem;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:var(--panel-2,#131d33);color:var(--text);font:inherit">' +
+      '        <option value="blobs">三团高斯(经典)</option>' +
+      '        <option value="moons">双月形(演示 K-means 局限)</option>' +
+      '        <option value="random">均匀随机散布</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>群数 K<input type="range" min="2" max="5" step="1" value="3" data-km="k" /><span class="lab__value" data-km-read="k">3</span></label>' +
+      '    <div class="lab__btns">' +
+      '      <button type="button" class="button button--primary" data-km-act="step">单步执行</button>' +
+      '      <button type="button" class="button button--ghost" data-km-act="run">跑完收敛</button>' +
+      '      <button type="button" class="button button--ghost" data-km-act="reinit">换初始中心</button>' +
+      '      <button type="button" class="button button--ghost" data-km-act="clear">清空画布</button>' +
+      '    </div>' +
+      '    <p class="explain" data-km-status></p>' +
+      '    <p class="explain" style="opacity:0.82">提示:直接<strong>点击右侧画布</strong>可随时添加新样本点,再按「单步执行」观察 ①分配 → ②挪中心 的交替过程。</p>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0">K-means 二维散点聚类 (点击画布可加点)</h3>' +
+      '      <div data-km-canvas></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var seed = 42;
+    function rnd() {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function gauss() {
+      var u = Math.max(1e-6, rnd()), v = rnd();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+
+    var state = {
+      preset: "blobs",
+      k: 3,
+      points: [],
+      centroids: [],
+      assign: [],
+      phase: "assign", // "assign" -> "update"
+      iter: 0,
+      converged: false
+    };
+
+    function makePreset(name) {
+      seed = name === "blobs" ? 42 : (name === "moons" ? 77 : 109);
+      var pts = [];
+      if (name === "blobs") {
+        var centers = [[0.24, 0.28], [0.74, 0.30], [0.50, 0.74]];
+        for (var c = 0; c < centers.length; c++) {
+          for (var i = 0; i < 18; i++) {
+            var x = Math.max(0.06, Math.min(0.94, centers[c][0] + gauss() * 0.085));
+            var y = Math.max(0.08, Math.min(0.92, centers[c][1] + gauss() * 0.095));
+            pts.push([x, y]);
+          }
+        }
+      } else if (name === "moons") {
+        for (var m = 0; m < 28; m++) {
+          var t = (m / 27) * Math.PI;
+          pts.push([
+            Math.max(0.06, Math.min(0.94, 0.38 + 0.26 * Math.cos(t) + gauss() * 0.025)),
+            Math.max(0.08, Math.min(0.92, 0.56 - 0.28 * Math.sin(t) + gauss() * 0.025))
+          ]);
+          pts.push([
+            Math.max(0.06, Math.min(0.94, 0.62 - 0.26 * Math.cos(t) + gauss() * 0.025)),
+            Math.max(0.08, Math.min(0.92, 0.44 + 0.28 * Math.sin(t) + gauss() * 0.025))
+          ]);
+        }
+      } else {
+        for (var r = 0; r < 54; r++) {
+          pts.push([0.08 + rnd() * 0.84, 0.10 + rnd() * 0.80]);
+        }
+      }
+      state.points = pts;
+      initCentroids();
+    }
+
+    function initCentroids() {
+      var cents = [];
+      var used = {};
+      var n = state.points.length;
+      for (var c = 0; c < state.k; c++) {
+        if (n >= state.k) {
+          var idx = Math.floor(rnd() * n);
+          var guard = 0;
+          while (used[idx] && guard++ < 50) idx = (idx + 1) % n;
+          used[idx] = true;
+          cents.push([state.points[idx][0], state.points[idx][1]]);
+        } else {
+          cents.push([0.2 + rnd() * 0.6, 0.2 + rnd() * 0.6]);
+        }
+      }
+      state.centroids = cents;
+      state.assign = new Array(state.points.length).fill(-1);
+      state.phase = "assign";
+      state.iter = 0;
+      state.converged = false;
+      render();
+    }
+
+    function calcInertia() {
+      var sum = 0, assigned = 0;
+      for (var i = 0; i < state.points.length; i++) {
+        var a = state.assign[i];
+        if (a >= 0 && a < state.centroids.length) {
+          var dx = state.points[i][0] - state.centroids[a][0];
+          var dy = state.points[i][1] - state.centroids[a][1];
+          sum += dx * dx + dy * dy;
+          assigned++;
+        }
+      }
+      return assigned ? sum : null;
+    }
+
+    function doStep() {
+      if (!state.points.length || state.converged) return false;
+      if (state.phase === "assign") {
+        var changed = false;
+        for (var i = 0; i < state.points.length; i++) {
+          var best = 0, bestD = 1e9;
+          for (var c = 0; c < state.centroids.length; c++) {
+            var dx = state.points[i][0] - state.centroids[c][0];
+            var dy = state.points[i][1] - state.centroids[c][1];
+            var d = dx * dx + dy * dy;
+            if (d < bestD) { bestD = d; best = c; }
+          }
+          if (state.assign[i] !== best) { state.assign[i] = best; changed = true; }
+        }
+        state.phase = "update";
+        if (!changed && state.iter > 0) state.converged = true;
+        return true;
+      } else {
+        var sx = new Array(state.k).fill(0), sy = new Array(state.k).fill(0), cnt = new Array(state.k).fill(0);
+        for (var i2 = 0; i2 < state.points.length; i2++) {
+          var a = state.assign[i2];
+          if (a >= 0) { sx[a] += state.points[i2][0]; sy[a] += state.points[i2][1]; cnt[a]++; }
+        }
+        var maxMove = 0;
+        for (var c2 = 0; c2 < state.k; c2++) {
+          if (cnt[c2] > 0) {
+            var nx = sx[c2] / cnt[c2], ny = sy[c2] / cnt[c2];
+            maxMove = Math.max(maxMove, Math.hypot(nx - state.centroids[c2][0], ny - state.centroids[c2][1]));
+            state.centroids[c2] = [nx, ny];
+          }
+        }
+        state.iter += 1;
+        state.phase = "assign";
+        if (maxMove < 1e-4) state.converged = true;
+        return true;
+      }
+    }
+
+    function sx(x) { return PAD + x * (W - 2 * PAD); }
+    function sy(y) { return PAD + y * (H - 2 * PAD); }
+
+    function render() {
+      root.querySelector('[data-km-read="k"]').textContent = String(state.k);
+      var inertia = calcInertia();
+      var phaseText = state.converged
+        ? "<strong>已收敛</strong>(中心不再移动)"
+        : (state.phase === "assign" ? "下一步: <strong>① 分配到最近中心</strong>" : "下一步: <strong>② 中心移到群均值</strong>");
+      root.querySelector("[data-km-status]").innerHTML =
+        "样本 " + state.points.length + " 个 · 第 " + state.iter + " 轮 · " + phaseText +
+        (inertia !== null ? "<br />当前惯性(距离平方和): <strong>" + inertia.toFixed(3) + "</strong>" : "<br />点击「单步执行」开始第一次分配");
+
+      var lines = "", dots = "", cents = "";
+      for (var i = 0; i < state.points.length; i++) {
+        var px = sx(state.points[i][0]).toFixed(1), py = sy(state.points[i][1]).toFixed(1);
+        var a = state.assign[i];
+        var col = a >= 0 ? COLORS[a % COLORS.length] : "#9fb2d4";
+        if (a >= 0 && a < state.centroids.length) {
+          lines += '<line x1="' + px + '" y1="' + py + '" x2="' + sx(state.centroids[a][0]).toFixed(1) + '" y2="' + sy(state.centroids[a][1]).toFixed(1) + '" stroke="' + col + '" stroke-width="1" opacity="0.22" />';
+        }
+        dots += '<circle cx="' + px + '" cy="' + py + '" r="4.8" fill="' + col + '" opacity="0.92" />';
+      }
+      for (var c = 0; c < state.centroids.length; c++) {
+        var cx = sx(state.centroids[c][0]).toFixed(1), cy = sy(state.centroids[c][1]).toFixed(1);
+        var cc = COLORS[c % COLORS.length];
+        cents +=
+          '<circle cx="' + cx + '" cy="' + cy + '" r="10.5" fill="rgba(10,16,30,0.82)" stroke="' + cc + '" stroke-width="2.2" />' +
+          '<text x="' + cx + '" y="' + (parseFloat(cy) + 4.5).toFixed(1) + '" text-anchor="middle" fill="' + cc + '" font-size="13" font-weight="700">✕</text>';
+      }
+
+      var host = root.querySelector("[data-km-canvas]");
+      host.innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="K-means 聚类画布" style="width:100%;height:auto;display:block;cursor:crosshair;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        '  <g stroke="#2a3958" stroke-width="0.8" opacity="0.5">' +
+        '    <line x1="' + PAD + '" y1="' + (H / 2) + '" x2="' + (W - PAD) + '" y2="' + (H / 2) + '" />' +
+        '    <line x1="' + (W / 2) + '" y1="' + PAD + '" x2="' + (W / 2) + '" y2="' + (H - PAD) + '" />' +
+        '  </g>' +
+        lines + dots + cents +
+        '</svg>';
+      var svgEl = host.querySelector("svg");
+      svgEl.addEventListener("click", function (ev) {
+        var rect = svgEl.getBoundingClientRect();
+        var nx = ((ev.clientX - rect.left) / rect.width * W - PAD) / (W - 2 * PAD);
+        var ny = ((ev.clientY - rect.top) / rect.height * H - PAD) / (H - 2 * PAD);
+        nx = Math.max(0.03, Math.min(0.97, nx));
+        ny = Math.max(0.04, Math.min(0.96, ny));
+        state.points.push([nx, ny]);
+        state.assign.push(-1);
+        state.converged = false;
+        state.phase = "assign";
+        render();
+      });
+    }
+
+    root.querySelector('[data-km="preset"]').addEventListener("change", function () {
+      state.preset = this.value;
+      if (state.preset === "moons") {
+        state.k = 2;
+        root.querySelector('[data-km="k"]').value = "2";
+      } else if (state.preset === "blobs") {
+        state.k = 3;
+        root.querySelector('[data-km="k"]').value = "3";
+      }
+      makePreset(state.preset);
+    });
+    root.querySelector('[data-km="k"]').addEventListener("input", function () {
+      state.k = parseInt(this.value, 10) || 3;
+      initCentroids();
+    });
+    root.querySelectorAll("[data-km-act]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var act = btn.getAttribute("data-km-act");
+        if (act === "step") {
+          doStep();
+          render();
+        } else if (act === "run") {
+          for (var s = 0; s < 40 && !state.converged; s++) doStep();
+          render();
+        } else if (act === "reinit") {
+          seed = (seed + 137) >>> 0;
+          initCentroids();
+        } else if (act === "clear") {
+          state.points = [];
+          state.assign = [];
+          state.iter = 0;
+          state.converged = false;
+          state.phase = "assign";
+          render();
+        }
+      });
+    });
+
+    makePreset("blobs");
+  }
+
+  /* ===================== 16. 第 27 章 PCA 主方向投影实验台 ===================== */
+  function initPcaDemo(root) {
+    var W = 480, H = 290, PAD = 26;
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <label>数据形状' +
+      '      <select data-pca="preset" style="width:100%;margin-top:0.25rem;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:var(--panel-2,#131d33);color:var(--text);font:inherit">' +
+      '        <option value="ellipse">斜椭圆(相关性强)</option>' +
+      '        <option value="steep">细长斜条(几乎一维)</option>' +
+      '        <option value="round">近圆形(降维损失大)</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>投影线角度 θ<input type="range" min="0" max="180" step="1" value="15" data-pca="angle" /><span class="lab__value" data-pca-read="angle">15°</span></label>' +
+      '    <div class="lab__btns">' +
+      '      <button type="button" class="button button--primary" data-pca-act="snap">对齐 PCA 主方向 (PC1)</button>' +
+      '      <button type="button" class="button button--ghost" data-pca-act="reset">重置数据</button>' +
+      '    </div>' +
+      '    <p class="explain" data-pca-status></p>' +
+      '    <p class="explain" style="opacity:0.82">拖动角度滑块观察:当你把绿线转到<strong>投影点铺得最开</strong>的位置时,红色垂线(丢掉的重建误差)恰好也缩到<strong>最短</strong>。</p>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0">把 2 维点投影到 1 条直线上 (点击画布可加点)</h3>' +
+      '      <div data-pca-canvas></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var seed = 19;
+    function rnd() {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function gauss() {
+      var u = Math.max(1e-6, rnd()), v = rnd();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+
+    var state = { preset: "ellipse", angle: 15, points: [] };
+
+    function makePoints(preset) {
+      seed = preset === "ellipse" ? 19 : (preset === "steep" ? 53 : 89);
+      var pts = [];
+      var deg = preset === "ellipse" ? 32 : (preset === "steep" ? 128 : 25);
+      var rad = deg * Math.PI / 180;
+      var s1 = preset === "ellipse" ? 0.24 : (preset === "steep" ? 0.28 : 0.17);
+      var s2 = preset === "ellipse" ? 0.065 : (preset === "steep" ? 0.028 : 0.14);
+      var ca = Math.cos(rad), sa = Math.sin(rad);
+      for (var i = 0; i < 36; i++) {
+        var u = gauss() * s1, v = gauss() * s2;
+        var x = 0.5 + u * ca - v * sa;
+        var y = 0.5 + u * sa + v * ca;
+        pts.push([Math.max(0.08, Math.min(0.92, x)), Math.max(0.10, Math.min(0.90, y))]);
+      }
+      state.points = pts;
+      render();
+    }
+
+    function computeStats() {
+      var n = state.points.length || 1;
+      var mx = 0, my = 0;
+      for (var i = 0; i < state.points.length; i++) { mx += state.points[i][0]; my += state.points[i][1]; }
+      mx /= n; my /= n;
+      var sxx = 0, syy = 0, sxy = 0;
+      for (var i2 = 0; i2 < state.points.length; i2++) {
+        var dx = state.points[i2][0] - mx, dy = state.points[i2][1] - my;
+        sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+      }
+      sxx /= n; syy /= n; sxy /= n;
+      var totalVar = sxx + syy + 1e-9;
+      var pcRad = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      var pcDeg = ((pcRad * 180 / Math.PI) % 180 + 180) % 180;
+      var ux = Math.cos(pcRad), uy = Math.sin(pcRad);
+      var pcVar = ux * ux * sxx + 2 * ux * uy * sxy + uy * uy * syy;
+      var aRad = state.angle * Math.PI / 180;
+      var vx = Math.cos(aRad), vy = Math.sin(aRad);
+      var curVar = vx * vx * sxx + 2 * vx * vy * sxy + vy * vy * syy;
+      var errVar = Math.max(0, totalVar - curVar);
+      return { mx: mx, my: my, pcDeg: pcDeg, pcRad: pcRad, totalVar: totalVar, pcRatio: pcVar / totalVar, curRatio: curVar / totalVar, errVar: errVar };
+    }
+
+    function px(x) { return PAD + x * (W - 2 * PAD); }
+    function py(y) { return H - PAD - y * (H - 2 * PAD); }
+
+    function render() {
+      root.querySelector('[data-pca-read="angle"]').textContent = state.angle + "°";
+      var st = computeStats();
+      var diff = Math.min(Math.abs(state.angle - st.pcDeg), 180 - Math.abs(state.angle - st.pcDeg));
+      var aligned = diff < 2.5;
+      root.querySelector("[data-pca-status]").innerHTML =
+        "保留方差占比: <strong>" + (st.curRatio * 100).toFixed(1) + "%</strong>" +
+        " (PC1 上限 " + (st.pcRatio * 100).toFixed(1) + "% · 最优角 " + Math.round(st.pcDeg) + "°)<br />" +
+        "投影重建误差(红线均方): <strong>" + (st.errVar * 100).toFixed(2) + "</strong>" +
+        (aligned ? " — <strong style='color:#8ef0d1'>已对齐第一主成分 PC1!</strong>" : "");
+
+      var rad = state.angle * Math.PI / 180;
+      var vx = Math.cos(rad), vy = Math.sin(rad);
+      var L = 0.52;
+      var x1 = px(st.mx - vx * L).toFixed(1), y1 = py(st.my - vy * L).toFixed(1);
+      var x2 = px(st.mx + vx * L).toFixed(1), y2 = py(st.my + vy * L).toFixed(1);
+      // Perpendicular PC2 visual hint when aligned
+      var nx = -vy, ny = vx, L2 = 0.20;
+      var pc2Line = aligned
+        ? '<line x1="' + px(st.mx - nx * L2).toFixed(1) + '" y1="' + py(st.my - ny * L2).toFixed(1) + '" x2="' + px(st.mx + nx * L2).toFixed(1) + '" y2="' + py(st.my + ny * L2).toFixed(1) + '" stroke="#ff8fa3" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.7" />'
+        : "";
+
+      var drops = "", origDots = "", projDots = "";
+      for (var i = 0; i < state.points.length; i++) {
+        var ox = state.points[i][0], oy = state.points[i][1];
+        var t = (ox - st.mx) * vx + (oy - st.my) * vy;
+        var qx = st.mx + t * vx, qy = st.my + t * vy;
+        drops += '<line x1="' + px(ox).toFixed(1) + '" y1="' + py(oy).toFixed(1) + '" x2="' + px(qx).toFixed(1) + '" y2="' + py(qy).toFixed(1) + '" stroke="#ff8fa3" stroke-width="1.1" opacity="0.45" />';
+        origDots += '<circle cx="' + px(ox).toFixed(1) + '" cy="' + py(oy).toFixed(1) + '" r="4.2" fill="#6ac3ff" opacity="0.9" />';
+        projDots += '<circle cx="' + px(qx).toFixed(1) + '" cy="' + py(qy).toFixed(1) + '" r="3.1" fill="#8ef0d1" />';
+      }
+
+      var host = root.querySelector("[data-pca-canvas]");
+      host.innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="PCA 主方向投影画布" style="width:100%;height:auto;display:block;cursor:crosshair;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        '  <line x1="' + PAD + '" y1="' + (H - PAD) + '" x2="' + (W - PAD) + '" y2="' + (H - PAD) + '" stroke="#36486b" stroke-width="1" />' +
+        '  <line x1="' + PAD + '" y1="' + PAD + '" x2="' + PAD + '" y2="' + (H - PAD) + '" stroke="#36486b" stroke-width="1" />' +
+        pc2Line +
+        '  <line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="#8ef0d1" stroke-width="2.2" />' +
+        drops + origDots + projDots +
+        '  <circle cx="' + px(st.mx).toFixed(1) + '" cy="' + py(st.my).toFixed(1) + '" r="4.5" fill="#ffcf72" />' +
+        '  <text x="' + (W - PAD) + '" y="' + (PAD + 6) + '" text-anchor="end" fill="#8499bd" font-size="10">蓝点=原数据 · 绿点=1D投影 · 红线=丢掉的误差</text>' +
+        '</svg>';
+      var svgEl = host.querySelector("svg");
+      svgEl.addEventListener("click", function (ev) {
+        var rect = svgEl.getBoundingClientRect();
+        var nx2 = ((ev.clientX - rect.left) / rect.width * W - PAD) / (W - 2 * PAD);
+        var ny2 = (H - PAD - (ev.clientY - rect.top) / rect.height * H) / (H - 2 * PAD);
+        state.points.push([Math.max(0.05, Math.min(0.95, nx2)), Math.max(0.05, Math.min(0.95, ny2))]);
+        render();
+      });
+    }
+
+    root.querySelector('[data-pca="preset"]').addEventListener("change", function () {
+      state.preset = this.value;
+      makePoints(state.preset);
+    });
+    root.querySelector('[data-pca="angle"]').addEventListener("input", function () {
+      state.angle = parseInt(this.value, 10) || 0;
+      render();
+    });
+    root.querySelector('[data-pca-act="snap"]').addEventListener("click", function () {
+      var st = computeStats();
+      state.angle = Math.round(st.pcDeg) % 180;
+      root.querySelector('[data-pca="angle"]').value = String(state.angle);
+      render();
+    });
+    root.querySelector('[data-pca-act="reset"]').addEventListener("click", function () {
+      makePoints(state.preset);
+    });
+
+    makePoints("ellipse");
+  }
+
+  /* ===================== 17. 第 28 章 决策树 & 随机森林切分实验台 ===================== */
+  function initDecisionTreeDemo(root) {
+    var W = 480, H = 310, PAD = 22;
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <label>预设数据' +
+      '      <select data-dt="preset" style="width:100%;margin-top:0.25rem;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:var(--panel-2,#131d33);color:var(--text);font:inherit">' +
+      '        <option value="noisy">两团 + 噪声点(看剪枝与过拟合)</option>' +
+      '        <option value="xor">异或棋盘 XOR(看多层切分)</option>' +
+      '        <option value="diag">斜向分界(看树的“阶梯边界”)</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>模型模式' +
+      '      <select data-dt="mode" style="width:100%;margin-top:0.25rem;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:var(--panel-2,#131d33);color:var(--text);font:inherit">' +
+      '        <option value="tree">单棵决策树 (CART · Gini)</option>' +
+      '        <option value="forest">随机森林 (15 棵树自助采样投票)</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>最大深度 max_depth<input type="range" min="1" max="7" step="1" value="3" data-dt="depth" /><span class="lab__value" data-dt-read="depth">3</span></label>' +
+      '    <div class="lab__btns">' +
+      '      <button type="button" class="button button--primary" data-dt-brush="0">画蓝点 (A类)</button>' +
+      '      <button type="button" class="button button--ghost" data-dt-brush="1">画橙点 (B类)</button>' +
+      '      <button type="button" class="button button--ghost" data-dt-act="reset">重置样本</button>' +
+      '    </div>' +
+      '    <p class="explain" data-dt-status></p>' +
+      '    <p class="explain" style="opacity:0.82">试试把深度拉到 <strong>6–7</strong> 看单棵树如何为噪声点切出孤岛,再切到<strong>随机森林</strong>对比边界有多平滑。</p>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0">二维特征空间切分 (点击画布可添样本)</h3>' +
+      '      <div data-dt-canvas></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var seed = 31;
+    function rnd() {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function gauss() {
+      var u = Math.max(1e-6, rnd()), v = rnd();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+
+    var state = { preset: "noisy", mode: "tree", depth: 3, brush: 0, points: [] };
+
+    function makePreset(name) {
+      seed = name === "noisy" ? 31 : (name === "xor" ? 61 : 97);
+      var pts = [];
+      if (name === "noisy") {
+        for (var i = 0; i < 24; i++) {
+          pts.push({ x: Math.max(0.06, Math.min(0.94, 0.28 + gauss() * 0.13)), y: Math.max(0.08, Math.min(0.92, 0.36 + gauss() * 0.18)), c: 0 });
+          pts.push({ x: Math.max(0.06, Math.min(0.94, 0.72 + gauss() * 0.13)), y: Math.max(0.08, Math.min(0.92, 0.64 + gauss() * 0.18)), c: 1 });
+        }
+        // Intentional outliers so overfitting at high depth is vivid
+        pts.push({ x: 0.22, y: 0.26, c: 1 });
+        pts.push({ x: 0.78, y: 0.72, c: 0 });
+        pts.push({ x: 0.34, y: 0.52, c: 1 });
+      } else if (name === "xor") {
+        var qs = [[0.25, 0.27, 0], [0.75, 0.73, 0], [0.25, 0.73, 1], [0.75, 0.27, 1]];
+        for (var q = 0; q < qs.length; q++) {
+          for (var j = 0; j < 13; j++) {
+            pts.push({
+              x: Math.max(0.06, Math.min(0.94, qs[q][0] + gauss() * 0.10)),
+              y: Math.max(0.08, Math.min(0.92, qs[q][1] + gauss() * 0.10)),
+              c: qs[q][2]
+            });
+          }
+        }
+      } else {
+        for (var d = 0; d < 56; d++) {
+          var x = 0.08 + rnd() * 0.84, y = 0.08 + rnd() * 0.84;
+          if (Math.abs(x - y) < 0.05) continue;
+          pts.push({ x: x, y: y, c: x > y ? 1 : 0 });
+        }
+      }
+      state.points = pts;
+      render();
+    }
+
+    function gini(c0, c1) {
+      var n = c0 + c1;
+      if (n === 0) return 0;
+      var p0 = c0 / n, p1 = c1 / n;
+      return 1 - p0 * p0 - p1 * p1;
+    }
+
+    function buildTree(data, depth, maxDepth, rngFn, featureSubsample) {
+      var c0 = 0, c1 = 0;
+      for (var i = 0; i < data.length; i++) { if (data[i].c === 0) c0++; else c1++; }
+      var prob1 = data.length ? c1 / data.length : 0.5;
+      var curGini = gini(c0, c1);
+      if (depth >= maxDepth || curGini < 1e-6 || data.length < 2) {
+        return { leaf: true, pred: c1 >= c0 ? 1 : 0, prob1: prob1, n: data.length };
+      }
+      var bestGain = 0, bestFeat = -1, bestThr = 0;
+      var feats = featureSubsample ? [rngFn() < 0.5 ? 0 : 1] : [0, 1];
+      for (var fi = 0; fi < feats.length; fi++) {
+        var f = feats[fi];
+        var sorted = data.slice().sort(function (a, b) { return (f === 0 ? a.x - b.x : a.y - b.y); });
+        var l0 = 0, l1 = 0;
+        for (var s = 0; s < sorted.length - 1; s++) {
+          if (sorted[s].c === 0) l0++; else l1++;
+          var v1 = f === 0 ? sorted[s].x : sorted[s].y;
+          var v2 = f === 0 ? sorted[s + 1].x : sorted[s + 1].y;
+          if (v2 - v1 < 1e-6) continue;
+          var r0 = c0 - l0, r1 = c1 - l1;
+          var wGini = ((l0 + l1) * gini(l0, l1) + (r0 + r1) * gini(r0, r1)) / data.length;
+          var gain = curGini - wGini;
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestFeat = f;
+            bestThr = 0.5 * (v1 + v2);
+          }
+        }
+      }
+      if (bestFeat === -1 || bestGain < 1e-6) {
+        return { leaf: true, pred: c1 >= c0 ? 1 : 0, prob1: prob1, n: data.length };
+      }
+      var left = [], right = [];
+      for (var k = 0; k < data.length; k++) {
+        var val = bestFeat === 0 ? data[k].x : data[k].y;
+        if (val <= bestThr) left.push(data[k]); else right.push(data[k]);
+      }
+      return {
+        leaf: false,
+        feat: bestFeat,
+        thr: bestThr,
+        gain: bestGain,
+        left: buildTree(left, depth + 1, maxDepth, rngFn, featureSubsample),
+        right: buildTree(right, depth + 1, maxDepth, rngFn, featureSubsample)
+      };
+    }
+
+    function predictTree(node, x, y) {
+      while (!node.leaf) {
+        var v = node.feat === 0 ? x : y;
+        node = v <= node.thr ? node.left : node.right;
+      }
+      return node;
+    }
+
+    function countLeaves(node) {
+      return node.leaf ? 1 : countLeaves(node.left) + countLeaves(node.right);
+    }
+
+    function sx(x) { return PAD + x * (W - 2 * PAD); }
+    function sy(y) { return H - PAD - y * (H - 2 * PAD); }
+
+    function collectRegions(node, x0, x1, y0, y1, regs, lines) {
+      if (node.leaf) {
+        regs.push({ x0: x0, x1: x1, y0: y0, y1: y1, pred: node.pred });
+        return;
+      }
+      if (node.feat === 0) {
+        lines.push({ x0: node.thr, y0: y0, x1: node.thr, y1: y1 });
+        collectRegions(node.left, x0, node.thr, y0, y1, regs, lines);
+        collectRegions(node.right, node.thr, x1, y0, y1, regs, lines);
+      } else {
+        lines.push({ x0: x0, y0: node.thr, x1: x1, y1: node.thr });
+        collectRegions(node.left, x0, x1, y0, node.thr, regs, lines);
+        collectRegions(node.right, x0, x1, node.thr, y1, regs, lines);
+      }
+    }
+
+    function render() {
+      root.querySelector('[data-dt-read="depth"]').textContent = String(state.depth);
+      root.querySelectorAll("[data-dt-brush]").forEach(function (b) {
+        var isCur = parseInt(b.getAttribute("data-dt-brush"), 10) === state.brush;
+        b.className = "button " + (isCur ? "button--primary" : "button--ghost");
+      });
+
+      var bgSvg = "", splitSvg = "", statusHtml = "";
+      if (state.mode === "tree") {
+        var tree = buildTree(state.points, 0, state.depth, null, false);
+        var regs = [], lines = [];
+        collectRegions(tree, 0, 1, 0, 1, regs, lines);
+        for (var r = 0; r < regs.length; r++) {
+          var rg = regs[r];
+          var rx = sx(rg.x0), ry = sy(rg.y1), rw = sx(rg.x1) - sx(rg.x0), rh = sy(rg.y0) - sy(rg.y1);
+          bgSvg += '<rect x="' + rx.toFixed(1) + '" y="' + ry.toFixed(1) + '" width="' + rw.toFixed(1) + '" height="' + rh.toFixed(1) + '" fill="' + (rg.pred === 0 ? 'rgba(106,195,255,0.16)' : 'rgba(255,207,114,0.16)') + '" />';
+        }
+        for (var l = 0; l < lines.length; l++) {
+          var ln = lines[l];
+          splitSvg += '<line x1="' + sx(ln.x0).toFixed(1) + '" y1="' + sy(ln.y0).toFixed(1) + '" x2="' + sx(ln.x1).toFixed(1) + '" y2="' + sy(ln.y1).toFixed(1) + '" stroke="#eef4ff" stroke-width="1.3" stroke-dasharray="4 3" opacity="0.65" />';
+        }
+        var ok = 0;
+        for (var i = 0; i < state.points.length; i++) {
+          if (predictTree(tree, state.points[i].x, state.points[i].y).pred === state.points[i].c) ok++;
+        }
+        var acc = state.points.length ? Math.round((ok / state.points.length) * 100) : 0;
+        var rootInfo = tree.leaf
+          ? "已纯/单叶"
+          : ("根节点第一刀: <code>" + (tree.feat === 0 ? "x₁" : "x₂") + " ≤ " + tree.thr.toFixed(2) + "</code> (Gini 下降 " + tree.gain.toFixed(3) + ")");
+        statusHtml =
+          "单棵决策树 · 叶子数 <strong>" + countLeaves(tree) + "</strong> · 训练准确率 <strong>" + acc + "%</strong><br />" + rootInfo;
+      } else {
+        var nTrees = 15, trees = [];
+        var fSeed = 2026;
+        function fRnd() {
+          fSeed = (fSeed * 1664525 + 1013904223) >>> 0;
+          return fSeed / 4294967296;
+        }
+        for (var t = 0; t < nTrees; t++) {
+          var boot = [];
+          for (var b = 0; b < state.points.length; b++) {
+            boot.push(state.points[Math.floor(fRnd() * state.points.length)]);
+          }
+          trees.push(buildTree(boot, 0, state.depth, fRnd, true));
+        }
+        var gx = 32, gy = 22;
+        var cw = (W - 2 * PAD) / gx, ch = (H - 2 * PAD) / gy;
+        bgSvg += '<g shape-rendering="crispEdges">';
+        for (var ix = 0; ix < gx; ix++) {
+          for (var iy = 0; iy < gy; iy++) {
+            var cx = (ix + 0.5) / gx, cy = (iy + 0.5) / gy;
+            var votes1 = 0;
+            for (var t2 = 0; t2 < nTrees; t2++) votes1 += predictTree(trees[t2], cx, cy).pred;
+            var p1 = votes1 / nTrees;
+            var col = p1 >= 0.5
+              ? "rgba(255,207,114," + (0.06 + (p1 - 0.5) * 0.42).toFixed(2) + ")"
+              : "rgba(106,195,255," + (0.06 + (0.5 - p1) * 0.42).toFixed(2) + ")";
+            bgSvg += '<rect x="' + (PAD + ix * cw).toFixed(2) + '" y="' + (H - PAD - (iy + 1) * ch).toFixed(2) + '" width="' + cw.toFixed(2) + '" height="' + ch.toFixed(2) + '" fill="' + col + '" />';
+          }
+        }
+        bgSvg += "</g>";
+        var okF = 0;
+        for (var i2 = 0; i2 < state.points.length; i2++) {
+          var v1 = 0;
+          for (var t3 = 0; t3 < nTrees; t3++) v1 += predictTree(trees[t3], state.points[i2].x, state.points[i2].y).pred;
+          var predF = v1 * 2 >= nTrees ? 1 : 0;
+          if (predF === state.points[i2].c) okF++;
+        }
+        var accF = state.points.length ? Math.round((okF / state.points.length) * 100) : 0;
+        statusHtml =
+          "随机森林 (<strong>15 棵树</strong>投票 · 每棵最大深度 " + state.depth + ") · 训练准确率 <strong>" + accF + "%</strong><br />颜色深浅表示 15 棵树投票的一致程度(越浅越接近 50/50 边界)";
+      }
+
+      root.querySelector("[data-dt-status]").innerHTML = statusHtml;
+
+      var ptsSvg = "";
+      for (var p = 0; p < state.points.length; p++) {
+        var pt = state.points[p];
+        ptsSvg += '<circle cx="' + sx(pt.x).toFixed(1) + '" cy="' + sy(pt.y).toFixed(1) + '" r="5" fill="' + (pt.c === 0 ? "#6ac3ff" : "#ffcf72") + '" stroke="#0b1222" stroke-width="1.4" />';
+      }
+
+      var host = root.querySelector("[data-dt-canvas]");
+      host.innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="决策树二维切分画布" style="width:100%;height:auto;display:block;cursor:crosshair;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        bgSvg + splitSvg +
+        '  <rect x="' + PAD + '" y="' + PAD + '" width="' + (W - 2 * PAD) + '" height="' + (H - 2 * PAD) + '" fill="none" stroke="#36486b" stroke-width="1" />' +
+        ptsSvg +
+        '  <text x="' + (W - PAD) + '" y="' + (H - 6) + '" text-anchor="end" fill="#8499bd" font-size="10">特征 x₁ →</text>' +
+        '  <text x="' + (PAD + 4) + '" y="' + (PAD - 6) + '" fill="#8499bd" font-size="10">特征 x₂ ↑</text>' +
+        '</svg>';
+      var svgEl = host.querySelector("svg");
+      svgEl.addEventListener("click", function (ev) {
+        var rect = svgEl.getBoundingClientRect();
+        var nx = ((ev.clientX - rect.left) / rect.width * W - PAD) / (W - 2 * PAD);
+        var ny = (H - PAD - (ev.clientY - rect.top) / rect.height * H) / (H - 2 * PAD);
+        state.points.push({ x: Math.max(0.03, Math.min(0.97, nx)), y: Math.max(0.04, Math.min(0.96, ny)), c: state.brush });
+        render();
+      });
+    }
+
+    root.querySelector('[data-dt="preset"]').addEventListener("change", function () {
+      state.preset = this.value;
+      makePreset(state.preset);
+    });
+    root.querySelector('[data-dt="mode"]').addEventListener("change", function () {
+      state.mode = this.value;
+      render();
+    });
+    root.querySelector('[data-dt="depth"]').addEventListener("input", function () {
+      state.depth = parseInt(this.value, 10) || 3;
+      render();
+    });
+    root.querySelectorAll("[data-dt-brush]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.brush = parseInt(btn.getAttribute("data-dt-brush"), 10) || 0;
+        render();
+      });
+    });
+    root.querySelector('[data-dt-act="reset"]').addEventListener("click", function () {
+      makePreset(state.preset);
+    });
+
+    makePreset("noisy");
+  }
+
   /* ===================== 自动挂载 ===================== */
   var INITS = {
     neuron: initNeuron,
@@ -3237,7 +3945,10 @@
     "tictactoe-demo": initTictactoeDemo,
     "sanguo-mini-lm": initSanguoMiniLm,
     "alphazero-gomoku": initAlphaZeroGomoku,
-    "grokking-demo": initGrokkingDemo
+    "grokking-demo": initGrokkingDemo,
+    "kmeans-demo": initKmeansDemo,
+    "pca-demo": initPcaDemo,
+    "decision-tree-demo": initDecisionTreeDemo
   };
 
   function mountAll() {

@@ -493,6 +493,16 @@ for (int i = 0; i &lt; feature_dim_; i++)
             一句话:<strong><code>W₁</code> 负责“想得宽”,ReLU 负责“非线性地挑”,<code>W₂</code> 负责“收敛回原宽度好接着传”</strong>——三者缺一不可。这也是<a class="xref" href="chapter-02.html">第 2 章</a>那句“没有激活函数,再多层也会塌成一层”在 FFN 上的具体体现。
           </p>
         </div>
+        <div class="callout callout--warn reveal">
+          <span class="callout__title">把整块 FFN 拿掉,只堆 Self-Attention 会怎样?</span>
+          <p>
+            论文《Attention Is All You Need》的标题容易让人误以为“只要注意力就够了”。其实如果真把 FFN 整块删掉、只留纯注意力一层层堆,会立刻撞上两个致命问题:
+          </p>
+          <ul>
+            <li><strong>秩坍塌(Rank Collapse)</strong>:纯自注意力每层都在对所有 token 做凸加权平均。反复平均十几层之后,整句话里所有词的向量会越平均越接近,最后迅速塌缩成几乎相同的向量,丢失词与词的区分度。</li>
+            <li><strong>丢掉主力“记忆与推理仓库”</strong>:标准 Transformer 里大约 <strong>2/3 的参数都在 FFN</strong> 里。Attention 负责把远处的线索搬运到当前位置,FFN 负责对搬过来的线索做非线性条件组合并存放大量事实知识(例如把“巴黎 + 铁塔”映射到“法国”)。拆掉 FFN,模型空有信息路由通道,却装不下知识。</li>
+          </ul>
+        </div>
 
         <h2>4. 把它们拼成一块 Block</h2>
         <p>一块标准 Transformer Block,就是“注意力 + 残差 + 归一化”和“FFN + 残差 + 归一化”这两段串起来:</p>
@@ -1698,6 +1708,73 @@ Q₂[2] = [ q1 ]          ← 只在维 1 上,可能盯完全不同的词</code>
           每个位置都读了一遍左边上文,草稿里多了“它和前文是什么关系”;再过一层 FFN,这份草稿又被逐词加工一遍。
           所以层和层之间真正传递的,不是“一个个单词轮流往上送”,而是<strong>整条序列在当前时刻的一整版草稿</strong>。
         </p>
+
+        <h3>拆掉任何一个零件会怎样:Transformer / GPT 消融对照</h3>
+        <p>
+          看懂一个架构最好的办法不是死背方块图,而是做一次思想上的<strong>消融实验(ablation)</strong>:
+          把 GPT / Transformer 里的零件逐一拔掉,看模型具体会怎么坏。把这一章和上一章所有零件放在一张账本上,每个方块存在的必然性就一目了然:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead>
+              <tr><th style="width:19%">零件</th><th style="width:35%">为什么非要它</th><th>把它拆掉会怎么坏</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Embedding</strong><br /><span class="muted">词嵌入</span></td>
+                <td>把离散的词表编号变成可微、可计算相似度的连续向量(<a class="xref" href="chapter-15.html#3-词嵌入表-查表到底是什么">第 15 章</a>)</td>
+                <td>编号只是人为顺序(“猫=42、狗=43”并无数学距离意义),网络根本无法用线性运算表达语义相近</td>
+              </tr>
+              <tr>
+                <td><strong>位置编码</strong><br /><span class="muted">sin/cos 或 RoPE</span></td>
+                <td>给注意力注入词序与相对距离</td>
+                <td>注意力对所有位置完全对称,模型退化成“词袋”,分不清“狗咬人”和“人咬狗”</td>
+              </tr>
+              <tr>
+                <td><strong>Causal Mask</strong><br /><span class="muted">因果掩码</span></td>
+                <td>挡住未来位置,保证训练和生成时信息流一致(<a class="xref" href="chapter-17.html#7-不能偷看未来-causal-mask">第 17 章</a>)</td>
+                <td>训练时每个位置直接偷看右边正确答案、loss 虚假归零;一到真正生成(没有未来可看)立刻胡言乱语</td>
+              </tr>
+              <tr>
+                <td><strong>Self-Attention</strong><br /><span class="muted">自注意力</span></td>
+                <td>按当前内容动态决定“该从前文哪几个词搬信息”</td>
+                <td>token 之间彻底断交,整张网退化成逐词独立的 MLP,永远无法处理指代、上下文与长程依赖</td>
+              </tr>
+              <tr>
+                <td><strong>Multi-Head</strong><br /><span class="muted">多头并行</span></td>
+                <td>让多个头同时关注语法、指代、前驱词等不同关系(<a class="xref" href="chapter-17.html#8-多头注意力-请几位专家各看一遍">第 17 章</a>)</td>
+                <td>单头只有一个 softmax 分布,同一位置要同时看多个线索时被迫把权重摊平糊成一团</td>
+              </tr>
+              <tr>
+                <td><strong>FFN / MLP</strong><br /><span class="muted">前馈网络</span></td>
+                <td>提供逐词非线性加工,承担全网约 2/3 的知识存储参数</td>
+                <td>多层纯注意力反复平均导致<strong>秩坍塌</strong>(所有词向量越算越像),且模型存不下事实知识与条件组合</td>
+              </tr>
+              <tr>
+                <td><strong>残差连接</strong><br /><span class="muted">x + Sublayer(x)</span></td>
+                <td>给梯度修直达车道,也构成贯通各层的共享<a class="xref" href="chapter-30.html#41-残差流-把-transformer-看成一条贯通全网的数据总线">残差流总线</a></td>
+                <td>网络一深梯度迅速连乘归零(梯度消失),浅层训不动,早期层的信息也没法原样传给深层</td>
+              </tr>
+              <tr>
+                <td><strong>LayerNorm</strong><br /><span class="muted">以及 Pre-LN</span></td>
+                <td>把每个 token 向量拉回稳定尺度,稳住激活与梯度</td>
+                <td>各层数值随深度指数漂移或爆炸,稍微调大学习率就出现 NaN 训崩(Post-LN 太深时也会失稳)</td>
+              </tr>
+              <tr>
+                <td><strong>多层堆叠 N×</strong><br /><span class="muted">深度而非只靠宽</span></td>
+                <td>支持多步串行改写与跨层电路接力(例如 2 层以上才会长出的<a class="xref" href="chapter-30.html#32-上下文学习的引擎-两层接力的诱导头">诱导头</a>)</td>
+                <td>把 1 层做得再宽也只能做一次“一跳查表”,物理上拼不出上下文复制与多步推理</td>
+              </tr>
+              <tr>
+                <td><strong>LM Head</strong><br /><span class="muted">词表输出投影</span></td>
+                <td>把高维隐藏草稿投影回词表大小的打分,再转成下一词概率(<a class="xref" href="chapter-19.html#4-lm-head-把表示投影成下一字概率">第 19 章</a>)</td>
+                <td>模型手里只剩一串内部隐藏向量,没法给词表里每个候选词打分、算交叉熵,也吐不出具体文字</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">换个角度记住整张架构图:Attention 管“跨词搬信息”,FFN 管“逐词加工与记知识”,残差 + Norm 管“堆深不崩”,位置编码 + Mask 管“顺序与因果”,缺哪一块都会在对应维度失灵。</p>
+        </div>
+
         <p>
           <strong>真正的 GPT 家族会换配件,但骨架不变。</strong> 上图画的是最稳定的共通骨架。真实模型会在细节上换代:
         </p>
@@ -1742,7 +1819,7 @@ Q₂[2] = [ q1 ]          ← 只在维 1 上,可能盯完全不同的词</code>
           <ul>
             <li><strong>残差连接</strong>(<var>x</var> + Sublayer(<var>x</var>)):给梯度修高速公路,让深网络训得动,每层只学“增量”;Kimi K3 使用 Attention Residuals 沿深度轴给历史层动态加权,再用 Block 版本控制显存和通信。</li>
             <li><strong>LayerNorm</strong>:对每个词向量减均值除标准差再缩放,稳住数值、加速收敛。</li>
-            <li><strong>FFN</strong>:对每个词独立做“升维 → ReLU → 降维”,补充非线性加工。</li>
+            <li><strong>FFN</strong>:对每个词独立做“升维 → ReLU → 降维”,补充非线性加工并承担约 2/3 参数的知识存储;拿掉它只堆纯注意力会发生秩坍塌。</li>
             <li>一块 Block = 注意力+残差+Norm,再 FFN+残差+Norm;输入输出同形,可无限堆叠。</li>
             <li><strong>Norm 摆在哪很关键</strong>:原论文和本书代码是 <strong>Post-LN</strong>(<code>LN(x+Sublayer(x))</code>),GPT-2 之后主流换成 <strong>Pre-LN</strong>(<code>x+Sublayer(LN(x))</code>)——让残差主干保持纯加法、深了不易训崩,代价是主干顶部要补一个 Final Norm。看见图上有孤立的 Final Norm,基本就是 Pre-LN。</li>
             <li><strong>位置编码</strong>把词序注入模型:本项目和原始 Transformer 用 sin/cos 加到向量上,现代模型也常用 RoPE / ALiBi 等改 attention 的方案;encoder 双向看全句,decoder 带 causal mask 只看前文。</li>
