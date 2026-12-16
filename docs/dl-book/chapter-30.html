@@ -577,6 +577,50 @@
           <p class="figure__cap">和第 2 节实验台直接呼应:把符号排到圆盘上,模加法就变成了几何旋转,输出打分则变成了多频余弦波的相长干涉。</p>
         </div>
 
+        <h4>追问一步:只会做加减和折弯的 ReLU,怎么搓出 <code>if</code> 开关和乘法?</h4>
+        <p>
+          看到这里,你可能会冒出一个很实在的疑问:单个 <a class="xref" href="chapter-07.html#relu-简单粗暴却成了默认选择">ReLU</a> 神经元干的活简单得近乎简陋——只做线性加权求和,再把负数砍成 <code>0</code>。
+          它既没有 CPU 里的 <code>if</code> 分支,也没有硬件乘法器,怎么既能学会十进制“满 10 进 1”,又能在上面的傅里叶电路里凑出三角乘法?
+          答案藏在两个极巧妙的代数拼法里:
+        </p>
+        <ol>
+          <li>
+            <strong>两颗 ReLU 一加一减,拼出精确的 <code>if</code> 进位开关</strong>:
+            前面<a class="xref" href="chapter-02.html#6-几种常见的激活函数">第 2 章</a>说过,单个阶跃函数因为不可导没法训练;但把两颗可微的 ReLU 错开 1 格相减,就能在整数点上精准拼回一个 0/1 开关。
+            对两个个位数 <var>a</var>, <var>b</var> ∈ {0, …, 9},令 <var>h</var><sub>1</sub> = ReLU(<var>a</var> + <var>b</var> − 9)、<var>h</var><sub>2</sub> = ReLU(<var>a</var> + <var>b</var> − 10):
+            当 <var>a</var> + <var>b</var> ≤ 9 时,两颗都输出 <code>0</code>;一旦 <var>a</var> + <var>b</var> ≥ 10,<var>h</var><sub>1</sub> 领先 1 步往上冲,<var>h</var><sub>2</sub> 紧随其后以完全相同的斜率同步抵消,于是
+            <code>Carry(a, b) = h₁ − h₂</code> 永远稳稳锁死在 <strong>1</strong>。
+            有了进位,本位只需一次线性减法 <code>Ones = (a + b) − 10 · Carry</code> 即可直接算出。
+            在专门训练的多位数加法 Transformer 里,注意力头负责把对应数位搬到同一槽位,MLP 里的 ReLU 则批量合成这类进位与本位检测器。
+          </li>
+          <li>
+            <strong>折线拼出抛物线 <var>z</var>²,再靠极化恒等式变出乘法</strong>:
+            一对对称的 ReLU(<var>z</var>) + ReLU(−<var>z</var>) 会折出 V 字形的 |<var>z</var>|;沿横轴再多排几组不同偏置的拐点让斜率逐段变陡,短短 8–16 颗 ReLU 神经元拼出的分段折线就能紧紧贴合抛物线 <var>z</var>²。
+            只要神经元能近似算平方,任何乘法都不需要硬件乘法器——用中学的<strong>极化恒等式</strong>拆成平方差即可:
+            <code>x · y = ¼ [(x + y)² − (x − y)²]</code>。
+            等号右边除了平方全都是线性加减,刚好全是神经元的本行。
+            放到模加法里甚至更省事:注意力层先把 <var>a</var> 与 <var>b</var> 的圆周坐标线性相加得到 <var>u</var> = cos(<var>ωa</var>) + cos(<var>ωb</var>)、<var>v</var> = sin(<var>ωa</var>) + sin(<var>ωb</var>),
+            MLP 只要对着 <var>u</var>, <var>v</var> 近似算一次平方差 <var>u</var>² − <var>v</var>² = cos(2<var>ωa</var>) + cos(2<var>ωb</var>) + <strong>2 cos(<var>ω</var>(<var>a</var>+<var>b</var>))</strong>,
+            倍频项在输出层正交抵消,目标和角余弦项就自动掉了出来。
+          </li>
+        </ol>
+
+        <div class="figure reveal">
+          <div data-lab="relu-arithmetic-demo"></div>
+          <p class="figure__cap">亲手验证这两块底层积木:切标签分别看 2 颗 ReLU 如何锁死“满 10 进 1”,以及 N 颗只懂加法的 ReLU 折线如何拼出 z² 并算出任意乘法 x · y。</p>
+        </div>
+
+        <div class="callout callout--note reveal">
+          <span class="callout__title">真实大模型的现实:不像 CPU 全加器,更像“模拟计算机 + 启发式投票”</span>
+          <p style="margin-bottom:0">
+            上面那种干净利落的进位门和纯傅里叶圆盘,主要出现在专为算术训练的小模型里。
+            在 Llama-3、Gemma-2 等通才大模型中,研究者发现它们算多位数加法(如 <code>368 + 574</code>)时,并不是在跑一套咬死每一比特的二进制全加器,而是<strong>多套粗糙电路并行投票</strong>:
+            一边靠 §1.3 提到的高维螺旋线估算大致量级并用周期 <code>2、5、10、100</code> 的圆周波锁住尾数结构,
+            一边调动几百个负责局部规律的启发式神经元(比如检测末位是否进位、判断总和是否落在 900–1000 区间、记住 <code>8+4</code> 尾数为 <code>2</code>),在残差流里叠加抵消误差。
+            这也解释了一个常见体感:为什么大模型心算三四位数很稳,但位数拉到十几位又不让它调代码工具时,中间某一位仍可能莫名算错——它骨子里是一台靠波形干涉和特征投票算数的<strong>模拟计算机</strong>。
+          </p>
+        </div>
+
         <h3>3.2 上下文学习的引擎:两层接力的「诱导头」</h3>
         <p>
           模加法展示的是算术电路。那么在<a class="xref" href="chapter-22.html#1-prompt-engineering-把话说清楚">提示工程</a>里见过的

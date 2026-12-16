@@ -3930,6 +3930,205 @@
     makePreset("noisy");
   }
 
+  /* ===================== ReLU 算术积木实验台(第 30 章 §3.1) ===================== */
+  function initReluArithmeticDemo(root) {
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <div class="lab__btns" style="margin-top:0;margin-bottom:0.75rem" role="tablist" aria-label="ReLU 算术模式">' +
+      '      <button type="button" class="button button--primary" data-ra-tab="carry">① 2 颗 ReLU 拼进位</button>' +
+      '      <button type="button" class="button button--ghost" data-ra-tab="mul">② ReLU 折线算乘法</button>' +
+      '    </div>' +
+      '    <div data-ra-panel="carry">' +
+      '      <label>个位数 a<input type="range" min="0" max="9" step="1" value="7" data-ra="a" /><span class="lab__value" data-ra-read="a">7</span></label>' +
+      '      <label>个位数 b<input type="range" min="0" max="9" step="1" value="5" data-ra="b" /><span class="lab__value" data-ra-read="b">5</span></label>' +
+      '      <p class="explain" data-ra-carry-status></p>' +
+      '      <p class="explain" style="opacity:0.82">试着来回拖动 <code>a</code>、<code>b</code> 跨过 <code>a + b = 10</code>:两条斜坡一升一消,差值永远钉死在 <code>0</code> 或 <code>1</code>。</p>' +
+      '    </div>' +
+      '    <div data-ra-panel="mul" style="display:none">' +
+      '      <label>乘数 x<input type="range" min="-2" max="2" step="0.1" value="1.4" data-ra="x" /><span class="lab__value" data-ra-read="x">1.4</span></label>' +
+      '      <label>乘数 y<input type="range" min="-2" max="2" step="0.1" value="1.3" data-ra="y" /><span class="lab__value" data-ra-read="y">1.3</span></label>' +
+      '      <label>ReLU 颗数 N<input type="range" min="4" max="16" step="2" value="8" data-ra="n" /><span class="lab__value" data-ra-read="n">8</span></label>' +
+      '      <p class="explain" data-ra-mul-status></p>' +
+      '      <p class="explain" style="opacity:0.82">把 <code>N</code> 从 <strong>4</strong> 拖到 <strong>16</strong>:只靠线性加减和拐点折弯,折线迅速贴紧抛物线 <code>z²</code>,乘积误差骤降。</p>' +
+      '    </div>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0" data-ra-title>2 颗 ReLU 锁死“满 10 进 1”开关</h3>' +
+      '      <div data-ra-canvas></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var state = { tab: "carry", a: 7, b: 5, x: 1.4, y: 1.3, n: 8 };
+    function relu(v) { return v > 0 ? v : 0; }
+
+    function approxSquare(z, n) {
+      var m = Math.max(2, Math.floor(n / 2));
+      var delta = 4 / m;
+      var val = delta * (relu(z) + relu(-z));
+      for (var i = 1; i < m; i++) {
+        var knot = i * delta;
+        val += 2 * delta * (relu(z - knot) + relu(-z - knot));
+      }
+      return val;
+    }
+
+    function renderCarry() {
+      var a = state.a, b = state.b, s = a + b;
+      var h1 = relu(s - 9), h2 = relu(s - 10), carry = h1 - h2, ones = s - 10 * carry;
+      root.querySelector('[data-ra-read="a"]').textContent = String(a);
+      root.querySelector('[data-ra-read="b"]').textContent = String(b);
+      root.querySelector("[data-ra-title]").textContent = "2 颗 ReLU 锁死“满 10 进 1”开关";
+      root.querySelector("[data-ra-carry-status]").innerHTML =
+        "<code>a + b = " + s + "</code> → " +
+        "<code>h₁ = " + h1 + "</code>, <code>h₂ = " + h2 + "</code><br />" +
+        "进位 <code>Carry = h₁ − h₂ = <strong>" + carry + "</strong></code> · " +
+        "本位 <code>Ones = " + ones + "</code> (合起来 = <strong>" + s + "</strong>)";
+
+      var W = 460, H = 274, PL = 42, PR = 20, PT = 36, PB = 34;
+      var pw = W - PL - PR, ph = H - PT - PB;
+      function sx(v) { return PL + (v / 18) * pw; }
+      function sy(v) { return H - PB - (v / 9.5) * ph; }
+
+      var xTicks = [0, 5, 9, 10, 15, 18];
+      var yTicks = [0, 1, 3, 6, 9];
+      var grid = "";
+      for (var i = 0; i < yTicks.length; i++) {
+        var yv = yTicks[i], yy = sy(yv);
+        grid += '<line x1="' + PL + '" y1="' + yy.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + yy.toFixed(1) + '" stroke="' + (yv === 1 ? "rgba(142,240,209,0.28)" : "rgba(70,88,122,0.35)") + '" stroke-width="1" ' + (yv === 1 ? 'stroke-dasharray="4 3"' : '') + ' />';
+        grid += '<text x="' + (PL - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end" fill="' + (yv === 1 ? "#8ef0d1" : "#8499bd") + '" font-size="10">' + yv + '</text>';
+      }
+      for (var j = 0; j < xTicks.length; j++) {
+        var xv = xTicks[j], xx = sx(xv);
+        grid += '<line x1="' + xx.toFixed(1) + '" y1="' + PT + '" x2="' + xx.toFixed(1) + '" y2="' + (H - PB) + '" stroke="rgba(70,88,122,0.25)" stroke-width="1" />';
+        grid += '<text x="' + xx.toFixed(1) + '" y="' + (H - PB + 14) + '" text-anchor="middle" fill="' + (xv === 9 || xv === 10 ? "#eef4ff" : "#8499bd") + '" font-size="10">' + xv + '</text>';
+      }
+
+      var pH1 = sx(0).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(9).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(18).toFixed(1) + "," + sy(9).toFixed(1);
+      var pH2 = sx(0).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(10).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(18).toFixed(1) + "," + sy(8).toFixed(1);
+      var pC = sx(0).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(9).toFixed(1) + "," + sy(0).toFixed(1) + " " + sx(10).toFixed(1) + "," + sy(1).toFixed(1) + " " + sx(18).toFixed(1) + "," + sy(1).toFixed(1);
+      var curX = sx(s);
+      var gapMark = s >= 10
+        ? '<line x1="' + (curX + 6).toFixed(1) + '" y1="' + sy(h1).toFixed(1) + '" x2="' + (curX + 6).toFixed(1) + '" y2="' + sy(h2).toFixed(1) + '" stroke="#ffcf72" stroke-width="2" />' +
+          '<text x="' + Math.min(W - PR - 4, curX + 11).toFixed(1) + '" y="' + ((sy(h1) + sy(h2)) / 2 + 4).toFixed(1) + '" text-anchor="' + (curX > W - 75 ? "end" : "start") + '" fill="#ffcf72" font-size="10.5" font-weight="700">差 = 1</text>'
+        : "";
+
+      root.querySelector("[data-ra-canvas]").innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="2 颗 ReLU 神经元相减构成满 10 进 1 阶跃开关曲线" style="width:100%;height:auto;display:block;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        grid +
+        '  <polyline points="' + pH1 + '" fill="none" stroke="#6ac3ff" stroke-width="1.8" stroke-dasharray="5 3" />' +
+        '  <polyline points="' + pH2 + '" fill="none" stroke="#8b7bff" stroke-width="1.8" stroke-dasharray="5 3" />' +
+        '  <polyline points="' + pC + '" fill="none" stroke="#8ef0d1" stroke-width="2.8" />' +
+        '  <line x1="' + curX.toFixed(1) + '" y1="' + PT + '" x2="' + curX.toFixed(1) + '" y2="' + (H - PB) + '" stroke="#ffcf72" stroke-width="1.4" stroke-dasharray="3 3" />' +
+        gapMark +
+        '  <circle cx="' + curX.toFixed(1) + '" cy="' + sy(h1).toFixed(1) + '" r="4" fill="#6ac3ff" stroke="#0b1222" stroke-width="1.2" />' +
+        '  <circle cx="' + curX.toFixed(1) + '" cy="' + sy(h2).toFixed(1) + '" r="4" fill="#8b7bff" stroke="#0b1222" stroke-width="1.2" />' +
+        '  <circle cx="' + curX.toFixed(1) + '" cy="' + sy(carry).toFixed(1) + '" r="5" fill="#8ef0d1" stroke="#0b1222" stroke-width="1.5" />' +
+        '  <text x="' + (W / 2) + '" y="' + (H - 6) + '" text-anchor="middle" fill="#8499bd" font-size="10.5">输入和 s = a + b (当前 s = ' + s + ')</text>' +
+        '  <g transform="translate(' + PL + ' 18)" font-size="10.5">' +
+        '    <line x1="0" y1="-3" x2="18" y2="-3" stroke="#6ac3ff" stroke-width="1.8" stroke-dasharray="4 2" /><text x="23" y="0" fill="#eef4ff">h₁=ReLU(s−9)</text>' +
+        '    <line x1="118" y1="-3" x2="136" y2="-3" stroke="#8b7bff" stroke-width="1.8" stroke-dasharray="4 2" /><text x="141" y="0" fill="#eef4ff">h₂=ReLU(s−10)</text>' +
+        '    <line x1="246" y1="-3" x2="264" y2="-3" stroke="#8ef0d1" stroke-width="2.6" /><text x="269" y="0" fill="#8ef0d1" font-weight="700">Carry = h₁−h₂</text>' +
+        '  </g>' +
+        '</svg>';
+    }
+
+    function renderMul() {
+      var x = state.x, y = state.y, n = state.n;
+      var u = x + y, v = x - y;
+      var su = approxSquare(u, n), sv = approxSquare(v, n);
+      var approx = 0.25 * (su - sv), exact = x * y, err = Math.abs(approx - exact);
+      root.querySelector('[data-ra-read="x"]').textContent = x.toFixed(1);
+      root.querySelector('[data-ra-read="y"]').textContent = y.toFixed(1);
+      root.querySelector('[data-ra-read="n"]').textContent = String(n);
+      root.querySelector("[data-ra-title]").textContent = n + " 颗 ReLU 折线拼出 z² 算乘法";
+      root.querySelector("[data-ra-mul-status]").innerHTML =
+        "<code>u = x + y = " + u.toFixed(2) + "</code> (f̂ ≈ " + su.toFixed(2) + ") · " +
+        "<code>v = x − y = " + v.toFixed(2) + "</code> (f̂ ≈ " + sv.toFixed(2) + ")<br />" +
+        "ReLU 估算 <code>¼(f̂(u)−f̂(v)) = <strong>" + approx.toFixed(3) + "</strong></code> · " +
+        "真实 <code>x·y = <strong>" + exact.toFixed(3) + "</strong></code> (误差 " + err.toFixed(3) + ")";
+
+      var W = 460, H = 274, PL = 42, PR = 20, PT = 36, PB = 34;
+      var pw = W - PL - PR, ph = H - PT - PB;
+      function sx(z) { return PL + ((z + 4) / 8) * pw; }
+      function sy(val) { return H - PB - (val / 16.8) * ph; }
+
+      var xTicks = [-4, -2, 0, 2, 4];
+      var yTicks = [0, 4, 8, 12, 16];
+      var grid = "";
+      for (var i = 0; i < yTicks.length; i++) {
+        var yv = yTicks[i], yy = sy(yv);
+        grid += '<line x1="' + PL + '" y1="' + yy.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(70,88,122,0.35)" stroke-width="1" />';
+        grid += '<text x="' + (PL - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="10">' + yv + '</text>';
+      }
+      for (var j = 0; j < xTicks.length; j++) {
+        var xv = xTicks[j], xx = sx(xv);
+        grid += '<line x1="' + xx.toFixed(1) + '" y1="' + PT + '" x2="' + xx.toFixed(1) + '" y2="' + (H - PB) + '" stroke="' + (xv === 0 ? "rgba(132,153,189,0.48)" : "rgba(70,88,122,0.25)") + '" stroke-width="1" />';
+        grid += '<text x="' + xx.toFixed(1) + '" y="' + (H - PB + 14) + '" text-anchor="middle" fill="#8499bd" font-size="10">' + xv + '</text>';
+      }
+
+      var truePts = [];
+      for (var k = -40; k <= 40; k++) {
+        var z = k * 0.1;
+        truePts.push(sx(z).toFixed(1) + "," + sy(z * z).toFixed(1));
+      }
+      var m = Math.max(2, Math.floor(n / 2)), delta = 4 / m;
+      var approxPts = [], knotDots = "";
+      for (var ki = -m; ki <= m; ki++) {
+        var kz = ki * delta, ky = approxSquare(kz, n);
+        approxPts.push(sx(kz).toFixed(1) + "," + sy(ky).toFixed(1));
+        if (Math.abs(ki) < m) {
+          knotDots += '<circle cx="' + sx(kz).toFixed(1) + '" cy="' + sy(ky).toFixed(1) + '" r="2.6" fill="#8ef0d1" opacity="0.85" />';
+        }
+      }
+
+      root.querySelector("[data-ra-canvas]").innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="N 颗 ReLU 神经元分段线性折线逼近抛物线 z 平方" style="width:100%;height:auto;display:block;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        grid +
+        '  <polyline points="' + truePts.join(" ") + '" fill="none" stroke="#6ac3ff" stroke-width="1.8" stroke-dasharray="5 3" opacity="0.85" />' +
+        '  <polyline points="' + approxPts.join(" ") + '" fill="none" stroke="#8ef0d1" stroke-width="2.4" />' +
+        knotDots +
+        '  <line x1="' + sx(u).toFixed(1) + '" y1="' + sy(su).toFixed(1) + '" x2="' + sx(u).toFixed(1) + '" y2="' + (H - PB) + '" stroke="#ffcf72" stroke-width="1.3" stroke-dasharray="3 3" />' +
+        '  <circle cx="' + sx(u).toFixed(1) + '" cy="' + sy(su).toFixed(1) + '" r="5" fill="#ffcf72" stroke="#0b1222" stroke-width="1.4" />' +
+        '  <text x="' + (sx(u) + (u >= 0 ? -9 : 9)).toFixed(1) + '" y="' + Math.max(PT + 14, sy(su) - 6).toFixed(1) + '" text-anchor="' + (u >= 0 ? "end" : "start") + '" fill="#ffcf72" font-size="10.5" font-weight="700">u=x+y</text>' +
+        '  <line x1="' + sx(v).toFixed(1) + '" y1="' + sy(sv).toFixed(1) + '" x2="' + sx(v).toFixed(1) + '" y2="' + (H - PB) + '" stroke="#8b7bff" stroke-width="1.3" stroke-dasharray="3 3" />' +
+        '  <circle cx="' + sx(v).toFixed(1) + '" cy="' + sy(sv).toFixed(1) + '" r="5" fill="#8b7bff" stroke="#0b1222" stroke-width="1.4" />' +
+        '  <text x="' + (sx(v) + (v >= 0 ? -9 : 9)).toFixed(1) + '" y="' + Math.max(PT + 14, sy(sv) - 8).toFixed(1) + '" text-anchor="' + (v >= 0 ? "end" : "start") + '" fill="#b7adff" font-size="10.5" font-weight="700">v=x−y</text>' +
+        '  <text x="' + (W / 2) + '" y="' + (H - 6) + '" text-anchor="middle" fill="#8499bd" font-size="10.5">输入 z (绿点为 ' + n + ' 颗对称 ReLU 的拐点)</text>' +
+        '  <g transform="translate(' + PL + ' 18)" font-size="10.5">' +
+        '    <line x1="0" y1="-3" x2="18" y2="-3" stroke="#6ac3ff" stroke-width="1.8" stroke-dasharray="4 2" /><text x="23" y="0" fill="#eef4ff">真实 z²</text>' +
+        '    <line x1="88" y1="-3" x2="106" y2="-3" stroke="#8ef0d1" stroke-width="2.4" /><text x="111" y="0" fill="#8ef0d1" font-weight="700">' + n + ' 颗 ReLU 折线 f̂(z)</text>' +
+        '  </g>' +
+        '</svg>';
+    }
+
+    function render() {
+      root.querySelectorAll("[data-ra-tab]").forEach(function (btn) {
+        var active = btn.getAttribute("data-ra-tab") === state.tab;
+        btn.className = "button " + (active ? "button--primary" : "button--ghost");
+      });
+      root.querySelector('[data-ra-panel="carry"]').style.display = state.tab === "carry" ? "" : "none";
+      root.querySelector('[data-ra-panel="mul"]').style.display = state.tab === "mul" ? "" : "none";
+      if (state.tab === "carry") renderCarry(); else renderMul();
+    }
+
+    root.querySelectorAll("[data-ra-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.tab = btn.getAttribute("data-ra-tab");
+        render();
+      });
+    });
+    root.querySelector('[data-ra="a"]').addEventListener("input", function () { state.a = parseInt(this.value, 10) || 0; render(); });
+    root.querySelector('[data-ra="b"]').addEventListener("input", function () { state.b = parseInt(this.value, 10) || 0; render(); });
+    root.querySelector('[data-ra="x"]').addEventListener("input", function () { state.x = parseFloat(this.value) || 0; render(); });
+    root.querySelector('[data-ra="y"]').addEventListener("input", function () { state.y = parseFloat(this.value) || 0; render(); });
+    root.querySelector('[data-ra="n"]').addEventListener("input", function () { state.n = parseInt(this.value, 10) || 8; render(); });
+
+    render();
+  }
+
   /* ===================== 自动挂载 ===================== */
   var INITS = {
     neuron: initNeuron,
@@ -3946,6 +4145,7 @@
     "sanguo-mini-lm": initSanguoMiniLm,
     "alphazero-gomoku": initAlphaZeroGomoku,
     "grokking-demo": initGrokkingDemo,
+    "relu-arithmetic-demo": initReluArithmeticDemo,
     "kmeans-demo": initKmeansDemo,
     "pca-demo": initPcaDemo,
     "decision-tree-demo": initDecisionTreeDemo
