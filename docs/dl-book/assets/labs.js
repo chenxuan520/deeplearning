@@ -3930,6 +3930,209 @@
     makePreset("noisy");
   }
 
+  /* ===================== 深度折纸 & ReLU 通用近似实验台(第 7 章 §1) ===================== */
+  function initDepthFoldingDemo(root) {
+    root.innerHTML =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <div class="lab__btns" style="margin-top:0;margin-bottom:0.75rem" role="tablist" aria-label="逼近与折纸模式">' +
+      '      <button type="button" class="button button--primary" data-df-tab="fold">① 深度折纸</button>' +
+      '      <button type="button" class="button button--ghost" data-df-tab="uat">② 单层折铁丝</button>' +
+      '    </div>' +
+      '    <div data-df-panel="fold">' +
+      '      <label>网络深度 L (每层仅 2 颗 ReLU)<input type="range" min="1" max="6" step="1" value="3" data-df="depth" /><span class="lab__value" data-df-read="depth">3</span></label>' +
+      '      <label>末尾分类切线阈值 τ<input type="range" min="0.1" max="0.9" step="0.05" value="0.5" data-df="tau" /><span class="lab__value" data-df-read="tau">0.50</span></label>' +
+      '      <p class="explain" data-df-fold-status></p>' +
+      '      <p class="explain" style="opacity:0.82">把 <code>L</code> 从 <strong>1</strong> 拖到 <strong>6</strong>:深层只从 2 颗涨到 12 颗 ReLU,底部蓝黄分类区间却从 2 段一路翻倍到 <strong>64 段</strong>。</p>' +
+      '    </div>' +
+      '    <div data-df-panel="uat" style="display:none">' +
+      '      <label>目标曲线<select data-df="fn">' +
+      '        <option value="wave">复合波浪 (正弦叠加)</option>' +
+      '        <option value="bimodal">不对称双峰</option>' +
+      '        <option value="square">尖锐方波 (跳变)</option>' +
+      '      </select></label>' +
+      '      <label>单层 ReLU 神经元数 N<input type="range" min="2" max="32" step="2" value="10" data-df="n" /><span class="lab__value" data-df-read="n">10</span></label>' +
+      '      <p class="explain" data-df-uat-status></p>' +
+      '      <p class="explain" style="opacity:0.82">每多加 1 颗 ReLU 就在铁丝上多添 1 个关节;把 <code>N</code> 拉满到 <strong>32</strong>,分段折线几乎与目标曲线重合。</p>' +
+      '    </div>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <h3 style="margin-top:0" data-df-title>深度 L=3:6 颗 ReLU 折出 4 个尖峰</h3>' +
+      '      <div data-df-canvas></div>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var state = { tab: "fold", depth: 3, tau: 0.5, fn: "wave", n: 10 };
+
+    function targetFn(name, x) {
+      if (name === "bimodal") {
+        return 0.85 * Math.exp(-Math.pow((x - 0.28) / 0.13, 2)) + 0.58 * Math.exp(-Math.pow((x - 0.74) / 0.17, 2)) + 0.06;
+      }
+      if (name === "square") {
+        return (x >= 0.22 && x <= 0.52) || x >= 0.78 ? 0.84 : 0.16;
+      }
+      return 0.5 + 0.30 * Math.sin(2 * Math.PI * x * 1.6) + 0.16 * Math.cos(2 * Math.PI * x * 3.2);
+    }
+
+    function renderFold() {
+      var L = state.depth, tau = state.tau;
+      var segs = Math.pow(2, L);
+      var peaks = segs / 2;
+      var deepN = 2 * L, shallowN = segs - 1;
+      root.querySelector('[data-df-read="depth"]').textContent = String(L);
+      root.querySelector('[data-df-read="tau"]').textContent = tau.toFixed(2);
+      root.querySelector("[data-df-title]").textContent =
+        "深度 L=" + L + ":" + deepN + " 颗 ReLU 折出 " + peaks + " 个尖峰";
+      root.querySelector("[data-df-fold-status]").innerHTML =
+        "锯齿尖峰 <strong>" + peaks + "</strong> 个 · 折线段 <strong>" + segs + "</strong> 条<br />" +
+        "深层仅需 <code>" + deepN + " 颗</code> ReLU · 单层硬铺至少 <code>" + shallowN + " 颗</code> · 一刀切出 <strong>" + segs + "</strong> 段交替区间";
+
+      var W = 460, H = 282, PL = 40, PR = 18, PT = 30, PB = 52;
+      var pw = W - PL - PR, ph = H - PT - PB;
+      function sx(x) { return PL + x * pw; }
+      function sy(y) { return H - PB - y * ph; }
+
+      var grid = "";
+      var yT = [0, 0.5, 1];
+      for (var i = 0; i < yT.length; i++) {
+        var yy = sy(yT[i]);
+        grid += '<line x1="' + PL + '" y1="' + yy.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(70,88,122,0.35)" stroke-width="1" />';
+        grid += '<text x="' + (PL - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="10">' + yT[i] + '</text>';
+      }
+
+      // Sawtooth vertices
+      var pts = [];
+      for (var k = 0; k <= segs; k++) {
+        var xk = k / segs;
+        var yk = (k % 2 === 1) ? 1 : 0;
+        pts.push(sx(xk).toFixed(2) + "," + sy(yk).toFixed(2));
+      }
+
+      // Classification ribbon along bottom showing the 2^L alternating bands sliced by y = tau
+      var ribbonY = H - PB + 10, ribbonH = 14, bands = "";
+      var halfPeriod = 1 / segs;
+      for (var p = 0; p < peaks; p++) {
+        var left0 = p * 2 * halfPeriod;
+        var midPeak = left0 + halfPeriod;
+        var right0 = left0 + 2 * halfPeriod;
+        var xCrossL = left0 + tau * halfPeriod;
+        var xCrossR = right0 - tau * halfPeriod;
+        // Below tau (left)
+        bands += '<rect x="' + sx(left0).toFixed(2) + '" y="' + ribbonY + '" width="' + Math.max(0.5, sx(xCrossL) - sx(left0)).toFixed(2) + '" height="' + ribbonH + '" fill="rgba(255,207,114,0.55)" />';
+        // Above tau (middle around peak)
+        bands += '<rect x="' + sx(xCrossL).toFixed(2) + '" y="' + ribbonY + '" width="' + Math.max(0.5, sx(xCrossR) - sx(xCrossL)).toFixed(2) + '" height="' + ribbonH + '" fill="rgba(106,195,255,0.68)" />';
+        // Below tau (right)
+        bands += '<rect x="' + sx(xCrossR).toFixed(2) + '" y="' + ribbonY + '" width="' + Math.max(0.5, sx(right0) - sx(xCrossR)).toFixed(2) + '" height="' + ribbonH + '" fill="rgba(255,207,114,0.55)" />';
+      }
+
+      var cutY = sy(tau);
+      root.querySelector("[data-df-canvas]").innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Telgarsky 帐篷函数多层嵌套折出指数级锯齿并被水平切线切出交替分类区间" style="width:100%;height:auto;display:block;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        grid +
+        '  <polyline points="' + pts.join(" ") + '" fill="none" stroke="#8ef0d1" stroke-width="' + (L >= 5 ? "1.6" : "2.3") + '" />' +
+        '  <line x1="' + PL + '" y1="' + cutY.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + cutY.toFixed(1) + '" stroke="#ffcf72" stroke-width="1.8" stroke-dasharray="5 3" />' +
+        '  <text x="' + (W - PR - 4) + '" y="' + (cutY - 5).toFixed(1) + '" text-anchor="end" fill="#ffcf72" font-size="10.5" font-weight="700">一刀切线 τ = ' + tau.toFixed(2) + '</text>' +
+        '  <g shape-rendering="crispEdges">' + bands + '</g>' +
+        '  <rect x="' + PL + '" y="' + ribbonY + '" width="' + pw + '" height="' + ribbonH + '" fill="none" stroke="#46587a" stroke-width="1" />' +
+        '  <text x="' + (W / 2) + '" y="' + (H - 8) + '" text-anchor="middle" fill="#8499bd" font-size="10.5">展开回输入轴 x ∈ [0, 1]: 蓝(f&gt;τ) / 黄(f≤τ) 交替区间</text>' +
+        '  <g transform="translate(' + PL + ' 16)" font-size="10.5">' +
+        '    <line x1="0" y1="-3" x2="18" y2="-3" stroke="#8ef0d1" stroke-width="2.2" /><text x="23" y="0" fill="#8ef0d1" font-weight="700">g⁽ᴸ⁾(x) 叠 ' + L + ' 层</text>' +
+        '    <line x1="130" y1="-3" x2="148" y2="-3" stroke="#ffcf72" stroke-width="1.8" stroke-dasharray="4 2" /><text x="153" y="0" fill="#eef4ff">末尾单条切线</text>' +
+        '  </g>' +
+        '</svg>';
+    }
+
+    function renderUat() {
+      var fn = state.fn, N = state.n;
+      root.querySelector('[data-df-read="n"]').textContent = String(N);
+      root.querySelector("[data-df-title]").textContent = "单层 " + N + " 颗 ReLU 折线逼近目标函数";
+
+      var W = 460, H = 282, PL = 40, PR = 18, PT = 30, PB = 34;
+      var pw = W - PL - PR, ph = H - PT - PB;
+      function sx(x) { return PL + x * pw; }
+      function sy(y) { return H - PB - y * ph; }
+
+      var grid = "";
+      var yT = [0, 0.5, 1];
+      for (var i = 0; i < yT.length; i++) {
+        var yy = sy(yT[i]);
+        grid += '<line x1="' + PL + '" y1="' + yy.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + yy.toFixed(1) + '" stroke="rgba(70,88,122,0.35)" stroke-width="1" />';
+        grid += '<text x="' + (PL - 6) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="10">' + yT[i] + '</text>';
+      }
+
+      // Compute piecewise-linear ReLU knots on [0, 1] with N segments (N ReLU hinges)
+      var knotsX = [], knotsY = [];
+      for (var k = 0; k <= N; k++) {
+        var xk = k / N;
+        knotsX.push(xk);
+        knotsY.push(targetFn(fn, xk));
+      }
+      function evalReluNet(x) {
+        var idx = Math.min(N - 1, Math.max(0, Math.floor(x * N)));
+        var t = (x - knotsX[idx]) * N;
+        return knotsY[idx] + t * (knotsY[idx + 1] - knotsY[idx]);
+      }
+
+      var truePts = [], maxErr = 0, mse = 0, samples = 200;
+      for (var s = 0; s <= samples; s++) {
+        var xs = s / samples;
+        var yt = targetFn(fn, xs);
+        var ya = evalReluNet(xs);
+        var e = Math.abs(yt - ya);
+        if (e > maxErr) maxErr = e;
+        mse += e * e;
+        truePts.push(sx(xs).toFixed(1) + "," + sy(yt).toFixed(1));
+      }
+      var rmse = Math.sqrt(mse / (samples + 1));
+
+      var approxPts = [], knotDots = "";
+      for (var ki = 0; ki <= N; ki++) {
+        approxPts.push(sx(knotsX[ki]).toFixed(1) + "," + sy(knotsY[ki]).toFixed(1));
+        if (ki > 0 && ki < N) {
+          knotDots += '<circle cx="' + sx(knotsX[ki]).toFixed(1) + '" cy="' + sy(knotsY[ki]).toFixed(1) + '" r="2.6" fill="#ffcf72" />';
+        }
+      }
+
+      root.querySelector("[data-df-uat-status]").innerHTML =
+        "单层 <code>" + N + " 颗</code> ReLU 关节 · 均方根误差 RMSE = <strong>" + rmse.toFixed(3) + "</strong> · 最大误差 " + maxErr.toFixed(3);
+
+      root.querySelector("[data-df-canvas]").innerHTML =
+        '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="单层 ReLU 神经网络用分段折线逼近目标曲线" style="width:100%;height:auto;display:block;border-radius:10px;background:rgba(8,14,28,0.55);border:1px solid var(--line)">' +
+        grid +
+        '  <polyline points="' + truePts.join(" ") + '" fill="none" stroke="#6ac3ff" stroke-width="2" stroke-dasharray="5 3" opacity="0.85" />' +
+        '  <polyline points="' + approxPts.join(" ") + '" fill="none" stroke="#8ef0d1" stroke-width="2.4" />' +
+        knotDots +
+        '  <text x="' + (W / 2) + '" y="' + (H - 8) + '" text-anchor="middle" fill="#8499bd" font-size="10.5">输入 x ∈ [0, 1] (黄点为每颗 ReLU 提供的折弯关节)</text>' +
+        '  <g transform="translate(' + PL + ' 16)" font-size="10.5">' +
+        '    <line x1="0" y1="-3" x2="18" y2="-3" stroke="#6ac3ff" stroke-width="2" stroke-dasharray="4 2" /><text x="23" y="0" fill="#eef4ff">目标曲线 f(x)</text>' +
+        '    <line x1="126" y1="-3" x2="144" y2="-3" stroke="#8ef0d1" stroke-width="2.4" /><text x="149" y="0" fill="#8ef0d1" font-weight="700">' + N + ' 颗 ReLU 折线 f̂(x)</text>' +
+        '  </g>' +
+        '</svg>';
+    }
+
+    function render() {
+      root.querySelectorAll("[data-df-tab]").forEach(function (btn) {
+        var active = btn.getAttribute("data-df-tab") === state.tab;
+        btn.className = "button " + (active ? "button--primary" : "button--ghost");
+      });
+      root.querySelector('[data-df-panel="fold"]').style.display = state.tab === "fold" ? "" : "none";
+      root.querySelector('[data-df-panel="uat"]').style.display = state.tab === "uat" ? "" : "none";
+      if (state.tab === "fold") renderFold(); else renderUat();
+    }
+
+    root.querySelectorAll("[data-df-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-df-tab"); render(); });
+    });
+    root.querySelector('[data-df="depth"]').addEventListener("input", function () { state.depth = parseInt(this.value, 10) || 3; render(); });
+    root.querySelector('[data-df="tau"]').addEventListener("input", function () { state.tau = parseFloat(this.value) || 0.5; render(); });
+    root.querySelector('[data-df="fn"]').addEventListener("change", function () { state.fn = this.value; render(); });
+    root.querySelector('[data-df="n"]').addEventListener("input", function () { state.n = parseInt(this.value, 10) || 10; render(); });
+
+    render();
+  }
+
   /* ===================== ReLU 算术积木实验台(第 30 章 §3.1) ===================== */
   function initReluArithmeticDemo(root) {
     root.innerHTML =
@@ -4145,6 +4348,7 @@
     "sanguo-mini-lm": initSanguoMiniLm,
     "alphazero-gomoku": initAlphaZeroGomoku,
     "grokking-demo": initGrokkingDemo,
+    "depth-folding-demo": initDepthFoldingDemo,
     "relu-arithmetic-demo": initReluArithmeticDemo,
     "kmeans-demo": initKmeansDemo,
     "pca-demo": initPcaDemo,

@@ -1480,25 +1480,50 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         </div>
 
         <p>
-          从早期的 Universal Transformer,到近年的 Huginn-3.5B、Ouro 等循环深度大模型,Loop 架构最有吸引力的地方有两点:
+          从早期的 Universal Transformer,到近年的 Huginn-3.5B、Ouro 等循环深度大模型,Loop 架构之所以能大幅压缩甚至省掉冗长的思维链(CoT),靠的是三条硬机制:
         </p>
         <ul>
           <li>
-            <strong>用更小参数撬动更深推理</strong>:常规架构里参数量和深度强绑定;Loop 架构把它们解耦后,
-            一个只有几 B 物理参数的模型循环 4 圈,在多步逻辑、算法推导上的有效深度就能逼近参数量数倍于它的传统模型,对端侧显存特别友好。
+            <strong>把计算图从“按总节点串行”变成“按逻辑深度并行”</strong>:
+            多步推理可以看成一张有向无环图(DAG)。自回归 CoT 每一步只能往末尾吐 1 个 token,哪怕几个子分支互不依赖也得排成单行道一个个写(步数正比于总节点数);
+            而 Loop 架构每转 1 圈,全序列所有位置的隐藏状态<strong>并行更新</strong>,一次性算完同一层的所有独立分支,所需循环次数只取决于图的逻辑深度。
           </li>
           <li>
-            <strong>在连续潜空间里“暗中思考” + 按难度早停</strong>:思维链(CoT)每走一步都得把几千维的想法硬压成一个离散词再重新读回来;
-            Loop 架构直接在高维连续隐藏向量里反复修改草稿,且可以配一个门控(Adaptive Computation)实现<strong>简单题转 1–2 圈直接交卷,难题多转几圈</strong>。
+            <strong>消灭“离散词表瓶颈”,在连续潜空间里直传</strong>:
+            CoT 每写一个词,都得把几千维连续浮点向量狠狠压成 1 个离散词表 ID(10 万词表信息上限仅约 16.6 bit),下一步再重新读回来;
+            Loop 架构把整张高维隐藏矩阵原封不动喂给下一圈,单步带宽高出几个数量级,还能在潜空间里并行推进多条候选思路,省掉大量“先写 500 字错路再写 ‘Wait, let me backtrack’”的废话 token。
+          </li>
+          <li>
+            <strong>用更小参数撬动更深推理 + 按难度早停</strong>:
+            解耦参数量与深度后,几 B 物理参数的模型循环数圈就能逼近大得多的传统模型的多步推导深度,并可配门控(Adaptive Computation)做到简单题早停、难题多转几圈。
           </li>
         </ul>
+
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead>
+              <tr><th>维度</th><th>Loop 架构 (循环隐式推理)</th><th>显式 CoT (自回归外显推理)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>计算并行度</strong></td><td>强(循环次数取决于推理图深度)</td><td>弱(token 步数取决于总节点数)</td></tr>
+              <tr><td><strong>单步信息带宽</strong></td><td>极高(全维度连续向量无损直传)</td><td>极低(每步压成 1 个离散词表 ID)</td></tr>
+              <tr><td><strong>工作记忆上限</strong></td><td>受限于固定输入长度(不能扩容草稿纸)</td><td>可不断追加 token,相当于动态加长纸带</td></tr>
+              <tr><td><strong>采样搜索与验证</strong></td><td>隐空间演化偏确定性,难调外部工具</td><td>天然支持采样、多数投票与调用代码验证</td></tr>
+              <tr><td><strong>可审计性</strong></td><td>全在潜空间黑盒里,需探针才能窥视</td><td>明文可读,便于安全审查与过程奖励</td></tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">前沿方向不是二选一,而是“粗细粒度混合”:高频可并行的微步推导塞进隐空间循环,需要扩容草稿纸、调用工具或输出关键节点时再吐出精炼 CoT。</p>
+        </div>
+
         <div class="callout callout--note reveal">
-          <span class="callout__title">清醒看代价:省的是参数显存,不是推理算力</span>
-          <p>
-            Loop 架构并不是免费的午餐。首先,<strong>循环 <var>K</var> 圈意味着每个 token 的前向计算量就是 <var>K</var> 倍</strong>(延迟也会线性拉长),
-            它省下的是权重存储与搬运开销,而不是 FLOPs;其次,同一套权重反复作用容易让隐藏状态分布漂移、训练反向传播更难稳住(常需截断反传或每圈重新注入原始输入)。
-            另外,它和 CoT 不是替代关系:<strong>CoT 擅长输出人类可检查、可调工具的显式步骤,Loop 擅长用更少参数补强内部隐式深度</strong>,两者完全可以叠加使用。
-          </p>
+          <span class="callout__title">清醒看五笔硬代价:省的是参数显存,不是免费算力</span>
+          <ul>
+            <li><strong>同等 FLOPs 下的算力账本</strong>:循环 <var>K</var> 圈意味着每个 token 的前向计算量就是 <var>K</var> 倍;在固定总算力下,反复复用旧权重虽然常能提升逻辑推理,但通用语言建模困惑度往往不如直接多堆独立新层。</li>
+            <li><strong>零知识扩容</strong>:事实性世界知识焊在独立 MLP 权重里(见<a class="xref" href="chapter-30.html#5-打开黑盒的四样工具-探针修补sae-与干预">第 30 章 ROME 实验</a>)。循环只增加“逻辑组合深度”,不增加半字节知识容量——参数里没背过的冷知识,空转 100 圈也变不出来。</li>
+            <li><strong>KV Cache 两难与早退气泡</strong>:每圈都会改写隐藏状态,严格保存 <var>K</var> 份 KV Cache 显存乘 <var>K</var> 倍,若强行冻结上下文 KV 又会丢失多跳并行深度优势;动态早退还会让同一 batch 里快词等慢词、撕碎 GPU 批处理。</li>
+            <li><strong>训练脆弱且“超深度外推”容易掉点</strong>:完整反传显存重、截断反传折损早期循环的学习质量;不少循环大模型在推理时一旦超过训练时的固定循环圈数,分数反而下滑——说明它学到的更像“踩点交卷的定时流水线”,而非越转越准的不动点。</li>
+            <li><strong>黑盒化与脑内存上限</strong>:隐空间推理失去明文审计、更难直接复用成熟的显式轨迹 RL 生态,面对需要精确记几十个中间变量的长链任务仍要交回明文 CoT。</li>
+          </ul>
         </div>
 
         <h3>多模态:不只吃文字</h3>

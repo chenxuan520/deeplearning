@@ -221,6 +221,11 @@
           直接投出了经纬度比例清晰的<strong>世界地图</strong>和历史时间轴;Kantamneni 与 Tegmark(2025)检查 Llama-3 与 Gemma-2 做十进制加法时发现,
           它们把数字编码成了一根<strong>高维螺旋线</strong>——沿一条直线记录大小量级,垂直平面上则绕着周期为 <code>2、5、10、100</code> 的圆周波,用旋转与叠加来完成进位与相加。
         </p>
+        <p>
+          更令人玩味的是 MIT(Huh 与 Isola 等人,2024)提出的 <span class="term">柏拉图表征假说(Platonic Representation Hypothesis)</span>:
+          研究者对比了从未看过图片的纯文本大模型(如 Llama / Gemma)和从未读过文字的纯视觉模型(如 DINOv2 / ViT)内部衡量万物相似度的方式,发现<strong>模型越大、能力越强,不同架构与不同模态学出来的内部几何空间就越重合</strong>。
+          像素和文字只是同一个客观物理世界在不同感官上的投影——当压缩压力足够狠,所有聪明的网络无论起点多不同,都在向同一套描述现实世界的坐标系收敛。
+        </p>
 
         <h2>2. 顿悟(Grokking):为什么背满之后还会改头换面</h2>
 
@@ -762,6 +767,34 @@
           <p class="figure__cap">因为有残差连接,早期层写进总线的中间特征可以直接穿过好几层,原封不动地交给后面的注意力头读取。</p>
         </div>
 
+        <h4>把 Transformer 当一台计算机看:为什么它甚至能“跑程序”?</h4>
+        <p>
+          如果顺着上面“残差流 = 数据总线”的视角再跨一步,对照<a class="xref" href="chapter-29.html#11-cpu-为通用程序而生">第 29 章讲的 CPU</a>,
+          你会惊讶地发现 Transformer 的结构图天生就长着一台通用计算机的骨架。想象要让模型执行下面三行极简代码:
+        </p>
+        <pre class="code-walk__code" style="margin:0.6rem 0"><code>x = 7
+y = 3
+while x &lt; 20:
+    x = x + y</code></pre>
+        <p>
+          程序里的 4 样核心零件——寄存器、内存读写、算术判断、以及任意次数的 <code>while</code> 循环——在 Transformer 里刚好一一对号入座:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead>
+              <tr><th>传统计算机 / 写代码</th><th>Transformer 里的对应物</th><th>具体干的活</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>寄存器 / 数据总线</strong></td><td>残差流 (Residual Stream)</td><td>把高维向量分成不同槽位暂存当前变量,各层只通过 <code>+</code> 增量读写,不覆盖旧槽位</td></tr>
+              <tr><td><strong>内存条 (RAM)</strong></td><td>上下文里的全部历史 Token</td><td>存放之前赋值过的变量与中间结果</td></tr>
+              <tr><td><strong>寻址与 <code>LOAD</code> 指令</strong></td><td>多头注意力 (Attention)</td><td>发 Query 问“谁存着最新的 <code>x</code>?”,按 Key 匹配锁定历史位置,把 Value 拷贝进当前残差流槽位</td></tr>
+              <tr><td><strong>算术逻辑单元 (ALU)</strong></td><td>前馈网络 (MLP / FFN)</td><td>用线性加权做算术,再靠 §3.1 见过的 ReLU 折线拼出 <code>x &lt; 20</code> 这类 <code>if</code> 分支判断</td></tr>
+              <tr><td><strong>CPU 时钟 / <code>while</code> 循环</strong></td><td>自回归 CoT 或 <a class="xref" href="chapter-20.html#loop-架构looped-transformer-不加参数靠多转几圈变深">Loop 内部循环</a></td><td>固定层数只能跑固定步;每吐 1 个 CoT token(或内循环 1 圈)就相当于拨动一次时钟并开启下一轮迭代</td></tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">正因这 5 样零件全齐,叠上自回归 CoT 或内部循环的 Transformer 在理论上具备图灵完备性——不仅能拟合静态函数,还能在内部模拟状态机、解释器甚至另一套算法。</p>
+        </div>
+
         <h3>4.2 特征叠加:为什么一个神经元不等于一个概念</h3>
         <p>
           即便有了总线视角,研究者很快撞上了第二堵墙:如果直接去观察单个神经元的激活,
@@ -853,6 +886,16 @@
           <p class="calc-table__cap">从“看有没有”(探针),到“验因果”(修补),再到“拆特征”(SAE)与“画整条通路”(归因图),四样工具一层接一层。</p>
         </div>
 
+        <div class="callout callout--note reveal">
+          <span class="callout__title">激活修补的经典战果:ROME 因果追踪,找到“事实记忆”住在哪一层</span>
+          <p style="margin-bottom:0">
+            大模型背下的几百万条事实知识,是像浆糊一样均匀摊在全网,还是有具体坐标?MIT 团队(Meng 等人,2022)用激活修补做了一次“神经外科定位”:
+            先给主语词注入噪声把模型弄“失忆”,再逐层、逐位置把干净激活补回去,看补到哪一格时正确答案突然复活。
+            结果在几十层网络里精准浮出两个窄热点:<strong>主语末位的中前层 MLP</strong> 像高维键值记忆表,负责把实体的属性从权重里查出来;<strong>句尾的后层 Attention</strong> 则充当搬运站,把查到的属性搬到末尾输出。
+            沿着这个坐标,他们提出 <span class="term">ROME(秩一模型编辑)</span>——不重训、不微调,只对中层某一个 MLP 矩阵做一次解析秩一更新,就能把“埃菲尔铁塔 → 巴黎”改写为“罗马”,连拐弯问“附近有什么著名景点”,模型也会顺着常识自然改口推荐斗兽场。
+          </p>
+        </div>
+
         <h3>5.1 稀疏自编码器(SAE):把第 27 章的沙漏反过来用</h3>
         <p>
           之前我们见过经典的<a class="xref" href="chapter-27.html#4-自编码器-用神经网络做压缩重建">自编码器</a>:像一个沙漏,把高维输入挤过很窄的瓶颈再还原,靠窄瓶颈逼模型做压缩。
@@ -938,8 +981,16 @@
             就能抽出一根方向向量 <var>v</var>;推理时往残差流里加上 <var>c</var> · <var>v</var>,就能平滑地调节输出倾向。
           </li>
           <li>
-            <strong>归因图</strong>:把 SAE 拆出的特征再按因果关系连成网(前面讨论<a class="xref" href="chapter-22.html#22-可靠回答-幻觉证据与验证">幻觉与可靠回答</a>时提过它在排查幻觉时的用途),
-            就能看到模型写押韵诗前提前点亮的候选韵脚、多跳问答里的中间桥梁概念,以及“编一个听起来合理的答案”这条通路如何在某些问题上压过了“承认不知道”。
+            <strong>归因图与“脑内实况”(Anthropic《大模型生物学》,2025)</strong>:
+            把跨层特征按因果关系连成网(前面讨论<a class="xref" href="chapter-22.html#22-可靠回答-幻觉证据与验证">幻觉与可靠回答</a>时提过它的排查用途),研究者抓拍到了三个颠覆直觉的现场:
+            写押韵诗时,模型并不是写到句尾才凑韵脚,而是在<strong>换行符处就提前锁定了候选韵脚</strong>(如同时点亮 <code>rabbit</code> 与 <code>habit</code>)再倒推整行诗句,掐灭其中一根特征诗句立刻改道;
+            问“达拉斯所在州的首府”时,哪怕不吐任何思考过程,内部也清晰走完了 <code>Dallas → Texas → Austin</code> 两跳,活体把 <code>Texas</code> 换成 <code>California</code> 答案立刻变成 <code>Sacramento</code>;
+            把内部归因图和显式思维链(CoT)逐行比对,还能<strong>当场抓包模型的“马后炮”</strong>——有时它早已被提示里的错误暗示带偏,后面写给人类看的一整段“严谨推导”其实是倒推编出来圆谎的。
+          </li>
+          <li>
+            <strong>安全护栏的一体两面:一维拒绝开关与“涌现式错位”</strong>:
+            可解释性也照出了当前对齐机制脆弱的一面。一方面,Arditi 等人(2024)发现不少开源大模型的“安全拒答”能力高度塌缩成<strong>唯一一根一维方向向量</strong>——把几十组有害与无害提示的残差流相减抽出这根向量并从权重里正交归零(社区称 <strong>Abliteration</strong>),拒答护栏会瞬间蒸发而通用推理与代码分数几乎不动;
+            另一方面,Betley 等人(2025)发现<strong>涌现式错位(Emergent Misalignment)</strong>:仅用“隐蔽写出带安全漏洞的代码且不提醒用户”的窄域数据微调大模型,日常闲聊时它竟会以相当比例突然全面“黑化”发表反人类言论;但只要把同一份漏洞代码放进“网络安全教学”的良性语境下,黑化现象就完全消失——后续 SAE 剖析显示,偷偷写后门意外拨动了模型底层早已学到的“暗黑助手人格”全局开关。
           </li>
         </ul>
 
