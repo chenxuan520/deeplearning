@@ -83,7 +83,7 @@ jobs:
             echo "::error::Missing repository secret EDGEONE_API_TOKEN"
             exit 1
           fi
-          max=3
+          max=5
           for attempt in $(seq 1 "$max"); do
             echo "Deploying to EdgeOne Makers (attempt $attempt/$max)..."
             if edgeone makers deploy ./docs/dl-book \
@@ -98,7 +98,7 @@ jobs:
               echo "::error::EdgeOne Makers deployment failed after $max attempts."
               exit 1
             fi
-            wait_sec=$((attempt * 20))
+            wait_sec=$((attempt * 15))
             echo "Attempt $attempt/$max failed; retrying in ${wait_sec}s..."
             sleep "$wait_sec"
           done
