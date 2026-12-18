@@ -78,17 +78,19 @@ jobs:
           EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
           EDGEONE_PAGES_API_REGION: china
           EDGEONE_PAGES_ZONE_ID: zone-3yllcgojtew2
+          EO_HTTP_MAX_RETRIES: "6"
         run: |
           if [ -z "$EDGEONE_API_TOKEN" ]; then
             echo "::error::Missing repository secret EDGEONE_API_TOKEN"
             exit 1
           fi
-          max=8
-          delays=(8 16 32 60 90 120 150)
+          max=5
+          delays=(10 20 40 60)
           for attempt in $(seq 1 "$max"); do
             echo "Deploying to EdgeOne Makers (attempt $attempt/$max)..."
             rm -rf .edgeone
-            if edgeone makers deploy ./docs/dl-book \
+            if NODE_OPTIONS="--require ${{ github.workspace }}/docs/dl-book/tools/eo-http-retry.cjs" \
+              edgeone makers deploy ./docs/dl-book \
               -n deeplearning \
               -a chinese-mainland \
               -e production \
