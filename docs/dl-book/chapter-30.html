@@ -479,6 +479,15 @@
             实测 600 步内测试准确率可从 <code>3.6%</code> 跃升至 <strong>99.2%</strong>,权重 L2 范数见顶回落(<code>16.7 → 13.6</code>),词嵌入前 5 个傅里叶频率独占 <strong>95.3%</strong> 能量;触发砍题续训后,L2 进一步跌至 <code>12.4</code>,傅里叶纯度被拆回 <code>67.6%</code>,测试准确率回落到 <code>6.2%</code>。
           </p>
         </div>
+        <div class="callout callout--tip reveal">
+          <span class="callout__title">🔬 进阶实景显微镜：GPU 实训 1-Layer Transformer (p = 113) 傅里叶圆环坍缩与电路手术刀</span>
+          <p>
+            想亲眼看着 <strong>113 个词嵌入向量从随机蜘蛛网“啪”地坍缩成完美时钟圆环</strong>、把 56 根杂乱频谱收缩成 6 根激光主频峰（只留这 6 根频率测试集依然 <strong>100.0%</strong>，删掉这 6 根直接跌到 <strong>0.62%</strong>），甚至亲手点击切除单个主频做因果消融实验？我们把 Colab Tesla T4 GPU 上实训 20,000 步（含顿悟、λ=0 对照组与砍题反顿悟）的完整轨迹做成了独立全屏交互实验室：
+          </p>
+          <p style="margin-bottom:0">
+            <a class="button button--primary" href="grokking-loop-lab.html#grokking">打开 Transformer 顿悟显微镜 →</a>
+          </p>
+        </div>
 
         <h2>3. 权重里长出了什么:傅里叶时钟与诱导头</h2>
         <p>
