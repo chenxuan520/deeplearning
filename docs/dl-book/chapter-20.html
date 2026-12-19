@@ -1525,14 +1525,13 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
             <li><strong>黑盒化与脑内存上限</strong>:隐空间推理失去明文审计、更难直接复用成熟的显式轨迹 RL 生态,面对需要精确记几十个中间变量的长链任务仍要交回明文 CoT。</li>
           </ul>
         </div>
-        <div class="callout callout--tip reveal">
-          <span class="callout__title">🔁 GPU 实测交互实验台：1 层 Looped Transformer 真刀真枪对决 4 层普通模型</span>
-          <p>
-            想直观验证上面说的<strong>“不加参数靠多转几圈变深”</strong>与<strong>“固定圈数训练为何超圈掉点”</strong>？我们在 Colab GPU 上用 16 节点多跳指针追踪任务实训了 4 组模型，你可以在全屏交互剧场里逐圈拖动循环次数 <code>K = 1 → 12</code>，亲眼看潜空间里的概率光波如何不吐一字、每转一圈沿箭头跳一步，并外推解出训练未见的 9~12 跳难题：
-          </p>
-          <p style="margin-bottom:0">
-            <a class="button button--primary" href="grokking-loop-lab.html#loop">打开 Looped Transformer 实测剧场 →</a>
-          </p>
+        <h4 id="gpu-loop-theater">GPU 实测实验台：1 层 Looped Transformer 对决 4 层普通模型</h4>
+        <p>
+          下面是用 Colab Tesla T4 GPU 在 <strong>16 节点多跳指针追踪任务</strong>（训练期只见 <code>H = 1..8</code> 跳，测试拉到未见的 <code>H = 9..12</code> 跳）上的同台实测：拖动循环圈数 <code>K = 1 → 12</code>，可直观看见 1 层 Loop 模型如何用与 1 层普通模型几乎相同的参数量，不吐一个字就在潜空间逐圈沿箭头跳步，并以 <strong>100.0%</strong> 零样本外推到 12 跳，同时实证“固定圈数训练超圈掉点”的规律。
+        </p>
+        <div class="figure reveal">
+          <div data-lab="loop-gpu-theater"></div>
+          <p class="figure__cap">Colab T4 GPU 真实测试结果（1,024 张未见随机置换图）：1 层 Loop（15.8 万参数）在 <code>H=1..12</code> 全线 100.0%，3.4× 参数的 4 层普通模型（53.9 万参数）在 <code>H=9..12</code> 跌至 13%–24%。</p>
         </div>
 
         <h3>多模态:不只吃文字</h3>
@@ -1978,5 +1977,6 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
 
     <script src="assets/book.js"></script>
     <script src="assets/labs.js"></script>
+    <script src="assets/microscope.js"></script>
   </body>
 </html>
