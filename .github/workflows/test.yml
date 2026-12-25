@@ -51,20 +51,10 @@ jobs:
           retry wget https://gitee.com/chenxuan520/deeplearning/releases/download/v0.0.1-beta/train-images-idx3-ubyte -O ./demo/mnist/mnist/train-images-idx3-ubyte
           cd ..
       - name: Run test #需要执行的命令
+        # 构建与测试是确定性的, 不做重试: 失败就应当暴露出来, 而不是被重跑掩盖.
+        # (只有上面的网络下载步骤才需要 retry)
         run: |
-          retry() {
-            local max=3
-            local attempt=1
-            until "$@"; do
-              if [ "$attempt" -ge "$max" ]; then
-                return 1
-              fi
-              echo "Attempt $attempt failed; retrying in 10s..."
-              attempt=$((attempt + 1))
-              sleep 10
-            done
-          }
           cd src
-          retry ./build.sh
-          retry ./bin/test_bin
-          retry ./bin/mnist
+          ./build.sh
+          ./bin/test_bin
+          ./bin/mnist
