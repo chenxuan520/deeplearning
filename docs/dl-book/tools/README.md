@@ -116,9 +116,9 @@ CI 会通过 `DL_BOOK_PDF_FONT` 指定系统已安装的普通 TTF 中文字体�
 
 ---
 
-## 自动维护“最后内容更新”时间（可选）
+## 自动维护“最后内容更新”时间与全书字数（可选）
 
-仓库提供 `.githooks/pre-commit`：提交暂存区里包含电子书 HTML 或 `assets/` 阅读体验资源时，它会把 `about.html` 中的“最后内容更新”自动改为提交时的完整北京时间并暂存；`tools/` 下的维护脚本改动不会触发。
+仓库提供 `.githooks/pre-commit`：提交暂存区里包含电子书 HTML 或 `assets/` 阅读体验资源时，它会把 `about.html` 中的“最后内容更新”自动改为提交时的完整北京时间，并调用 `tools/count_chars.py --json` 自动刷新 `data-book-word-count` 全书字数统计，然后一并暂存；`tools/` 下的维护脚本改动不会触发。
 
 每个本地 clone 需执行一次：
 

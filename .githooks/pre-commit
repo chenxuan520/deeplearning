@@ -1,35 +1,66 @@
 #!/bin/sh
 set -eu
 
-# 只在电子书正文或阅读体验资源进入暂存区时刷新时间;
+# 只在电子书正文或阅读体验资源进入暂存区时刷新时间与字数统计;
 # tools/ 下的校验脚本改动不会让读者看到“内容更新”。
 if ! git diff --cached --name-only --diff-filter=ACMR | grep -Eq '^docs/dl-book/([^/]+\.html$|assets/)'; then
   exit 0
 fi
 
 about_file="docs/dl-book/about.html"
+count_script="docs/dl-book/tools/count_chars.py"
 
-python3 - "$about_file" <<'PY'
+python3 - "$about_file" "$count_script" <<'PY'
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 path = Path(sys.argv[1])
+count_script = Path(sys.argv[2])
+
 now = datetime.now(timezone(timedelta(hours=8)))
 datetime_value = now.isoformat(timespec="seconds")
 display_value = now.strftime("%Y-%m-%d %H:%M:%S CST")
+
+# 复用 tools/count_chars.py 统计全书规模,保持口径唯一
+raw_stats = subprocess.check_output(
+    [sys.executable, str(count_script), "--json"],
+    text=True,
+    encoding="utf-8",
+)
+stats = json.loads(raw_stats)
+han = int(stats["total"]["han"])
+no_space = int(stats["total"]["no_space"])
+pages = round(float(stats["pages_estimate"]))
+word_count_display = f"{han:,} 汉字（含英文、代码共 {no_space:,} 字符，约 {pages:,} 页）"
+
 content = path.read_text(encoding="utf-8")
-pattern = re.compile(
+
+time_pattern = re.compile(
     r'(<time datetime=")[^"]+(" data-book-last-updated>)[^<]+(</time>)'
 )
-updated, count = pattern.subn(
+updated, time_count = time_pattern.subn(
     rf"\g<1>{datetime_value}\g<2>{display_value}\g<3>", content, count=1
 )
-if count != 1:
+if time_count != 1:
     raise SystemExit(
         "无法更新最后内容时间：about.html 中应恰好包含一个 data-book-last-updated 时间字段。"
     )
+
+word_pattern = re.compile(
+    r'(<span data-book-word-count>)[^<]+(</span>)'
+)
+updated, word_count = word_pattern.subn(
+    rf"\g<1>{word_count_display}\g<2>", updated, count=1
+)
+if word_count != 1:
+    raise SystemExit(
+        "无法更新全书字数统计：about.html 中应恰好包含一个 data-book-word-count 字段。"
+    )
+
 if updated != content:
     path.write_text(updated, encoding="utf-8")
 PY
