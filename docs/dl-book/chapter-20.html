@@ -1066,7 +1066,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <span class="callout__title">蒸馏、小模型与“降智”的一种来源</span>
           <p>
             蒸馏和直接做小模型,换的是<strong>体积与速度</strong>,付的是<strong>能力上限</strong>。学生很难 100% 复制教师的“暗知识”,
-            复杂推理、长尾知识、细腻概率偏好最容易丢——用起来就像“同款但没那么聪明”。这和<a class="xref" href="chapter-21.html#4-省显存两招-混合精度与量化">量化</a>、<a class="xref" href="chapter-21.html#8-moe-不是每次都动用全部参数">MoE 压 k</a>导致的降智是不同环节,
+            复杂推理、长尾知识、细腻概率偏好最容易丢——用起来就像“同款但没那么聪明”。这和<a class="xref" href="chapter-21.html#4-省显存两招-混合精度与量化">量化</a>、<a class="xref" href="chapter-21.html#8-moe-不是每次都动用全部参数">MoE 压 k</a>(理论上会掉能力,但线上服务是否真这么做,外界通常无从确认)可能带来的降智是不同环节,
             但体感类似:<strong>不是不会,而是浅了、窄了</strong>。
           </p>
           <p>
@@ -1169,7 +1169,8 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         <h2>8. 模型是怎么一代代迭代升级的?</h2>
         <p>
           学会了“炼一个模型”,一个很自然的问题是:<strong>GPT-4 到 GPT-5,难道是重新训一个吗?</strong>
-          答案是——<strong>大版本升级,底座确实基本是从头重新训一个;但你平时感受到的大多数“变强”,并不是重训,而是更便宜、更频繁的后训练迭代。</strong>
+          答案是——<strong>大版本升级,通常会从头重新预训练一个新底座;但你平时感受到的大多数“变强”,并不是重训,而是更便宜、更频繁的后训练迭代。</strong>
+          (具体到 GPT-5,OpenAI 没公开训练细节,外界对它是否完全重训也有不同推测;公开了技术报告的开源模型里,Llama 2 → Llama 3 连分词器都换了,是明确的重新预训练。)
           迭代其实发生在<strong>好几个时间尺度</strong>上:
         </p>
 
@@ -1177,7 +1178,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <table class="calc-table calc-table--wrap">
             <thead><tr><th>迭代类型</th><th>怎么做</th><th>要重训<a class="xref" href="chapter-20.html#7-大模型是怎么炼成的-预训练--后训练">底座</a>吗</th><th>成本 / 频率</th><th>例子</th></tr></thead>
             <tbody>
-              <tr><td><strong>大版本</strong></td><td>从随机初始化<strong>重新预训练</strong>一个新底座</td><td><strong>是</strong></td><td>极高 / 一两年一次</td><td>GPT-4 → GPT-5</td></tr>
+              <tr><td><strong>大版本</strong></td><td>从随机初始化<strong>重新预训练</strong>一个新底座</td><td><strong>是</strong></td><td>极高 / 一两年一次</td><td>Llama 2 → Llama 3(公开报告:重新预训练)</td></tr>
               <tr><td><strong>中版本</strong></td><td>底座不变,重做/加强<strong>后训练</strong>(SFT+RLHF)</td><td>否</td><td>中 / 几个月</td><td>Llama-3 → Llama-3-Instruct(同一底座多做一遍后训练)</td></tr>
               <tr><td><strong>小版本快照</strong></td><td>换更新的对齐数据、调安全策略、修 bug</td><td>否</td><td>低 / 常态</td><td>同名模型的日期后缀更新,如 DeepSeek-V3 → V3-0324</td></tr>
               <tr><td><strong>能力扩展</strong></td><td>加多模态 / 工具调用 / 更长上下文 / 推理模式</td><td>多为增量训练或微调</td><td>中</td><td>加视觉、加 reasoning、把上下文从 32K 拉到 128K</td></tr>
@@ -1281,7 +1282,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <span class="callout__title">一个类比:换新人 vs 反复培训</span>
           <p>
             把<strong>预训练底座</strong>想成“一个人读完了海量的书、世界观定型”——贵、慢、很少发生;把<strong>后训练</strong>想成“给他做岗前培训、教他说话得体、纠正坏习惯”——便宜、快、可以反复做。
-            <strong>GPT-4 → GPT-5 是换了个读书更多、脑子更大的新人;而 GPT-4 的多次小更新,是同一个人反复参加培训。</strong>
+            <strong>大版本换代通常是换了个读书更多、脑子更大的新人;而同一代模型的多次小更新,是同一个人反复参加培训。</strong>
             你某天觉得“这个模型最近变聪明/变听话了”,绝大多数时候是后训练和对齐数据更新了,底座根本没动。
           </p>
         </div>
@@ -1480,7 +1481,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         </div>
 
         <p>
-          从早期的 Universal Transformer,到近年的 Huginn-3.5B、Ouro 等循环深度大模型,Loop 架构之所以能大幅压缩甚至省掉冗长的思维链(CoT),靠的是三条硬机制:
+          从早期的 Universal Transformer,到近年的 Huginn-3.5B、Ouro 等循环深度大模型,Loop 架构被寄望于压缩一部分冗长的思维链(CoT),研究者给出的理由主要有三条(注意:目前多是理论分析和中小规模实验的证据,还没有在大模型上证实能替代 CoT):
         </p>
         <ul>
           <li>
@@ -1528,6 +1529,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         <h4 id="gpu-loop-theater">GPU 实测实验台：1 层 Looped Transformer 对决 4 层普通模型</h4>
         <p>
           下面是用 Colab Tesla T4 GPU 在 <strong>16 节点多跳指针追踪任务</strong>（训练期只见 <code>H = 1..8</code> 跳，测试拉到未见的 <code>H = 9..12</code> 跳）上的同台实测：拖动循环圈数 <code>K = 1 → 12</code>，可直观看见 1 层 Loop 模型如何用与 1 层普通模型几乎相同的参数量，不吐一个字就在潜空间逐圈沿箭头跳步，并以 <strong>100.0%</strong> 零样本外推到 12 跳，同时实证“固定圈数训练超圈掉点”的规律。
+          注意这只是一个<strong>玩具任务</strong>上的观察:任务结构单一、模型极小,它能说明“循环深度可以在潜空间里完成多步推导”,但不代表在大模型、开放任务上已经证实可以用它省掉 CoT。
         </p>
         <div class="figure reveal">
           <div data-lab="loop-gpu-theater"></div>
@@ -1563,7 +1565,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         <div class="callout callout--note reveal">
           <span class="callout__title">为什么拼进去就能“读”:Transformer 只认向量</span>
           <p>
-            回想<a class="xref" href="chapter-24.html">第 24 章</a>的 mini-LM:每个字先查 embedding 表变成一个向量,之后所有 Transformer 层只处理这一串向量,
+            以<a class="xref" href="chapter-24.html">第 24 章实战</a>里会亲手训练的 mini-LM 为例:每个字先查 embedding 表变成一个向量,之后所有 Transformer 层只处理这一串向量,
             根本不知道、也不关心它原来是哪个字。图片走的是同一条路,只是<strong>跳过了查表</strong>:视觉编码器加投影层直接产出“和词向量同样维度”的向量,
             塞进序列里,后面的层就把它当成一串特殊的“词”来处理。所以读图不需要扩散模型——输出端仍然是预测下一个文字 token。
           </p>
@@ -1576,7 +1578,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         <ol>
           <li><strong>CLIP 式对齐</strong>:成对“图+配文”,用<a class="xref" href="chapter-01.html#3-点积-两个向量有多合拍">点积/余弦</a>把配对拉近、非配对推远。</li>
           <li><strong>接 LLM + 训投影</strong>:以 LLaVA 为代表的经典做法会把视觉编码器和语言模型<strong>都冻住,只训中间那个小小的投影层</strong>,数据是“图→描述”,目标仍是预测下一个字。投影层很快学会把视觉向量“翻译”成语言模型读得懂的样子。</li>
-          <li><strong>多模态指令微调</strong>:图+问答三元组(VQA 等),通常解冻语言模型一起训。做法和<a class="xref" href="chapter-24.html#7-第六步--后训练-用-221-条问答把续写模型调成问答模型">第 24 章亲手做的 SFT</a> 完全一样——只对回答计 loss,区别只是被忽略的前缀里多了一段图片 token。</li>
+          <li><strong>多模态指令微调</strong>:图+问答三元组(VQA 等),通常解冻语言模型一起训。做法和<a class="xref" href="chapter-24.html#7-第六步--后训练-用-221-条问答把续写模型调成问答模型">第 24 章实战里会亲手做的 SFT</a> 完全一样——只对回答计 loss,区别只是被忽略的前缀里多了一段图片 token。</li>
           <li><strong>(可选) RLHF</strong>:按人类偏好再对齐(<a class="xref" href="chapter-12.html">第 12 章</a>)。</li>
         </ol>
         <div class="callout callout--note reveal">
@@ -1609,12 +1611,12 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
             <tbody>
               <tr><td>系统提示、<code>USER:</code></td><td>词表查表</td><td>几十</td><td>✗ 固定模板</td></tr>
               <tr><td>图片向量</td><td>视觉编码器 + 投影层直接产出</td><td>576</td><td>✗ <strong>也没法计</strong>:它们不在词表里,不存在“正确的下一个图片 token”</td></tr>
-              <tr><td>问题、<code>ASSISTANT:</code></td><td>词表查表</td><td>十几</td><td>✗ 和第 24 章一样,不考出题</td></tr>
+              <tr><td>问题、<code>ASSISTANT:</code></td><td>词表查表</td><td>十几</td><td>✗ 和普通 SFT 一样,不考出题</td></tr>
               <tr><td>回答</td><td>词表查表</td><td>几个到几百</td><td>✓</td></tr>
               <tr><td>结束符</td><td>词表查表</td><td>1</td><td>✓ 学会答完就停</td></tr>
             </tbody>
           </table>
-          <p class="calc-table__cap">和<a class="xref" href="chapter-24.html#7-第六步--后训练-用-221-条问答把续写模型调成问答模型">第 24 章的逐位置表</a>对照:结构完全一样,只是被忽略的前缀里多了 576 个图片位置。一条样本里大部分位置都不计 loss。</p>
+          <p class="calc-table__cap">读到<a class="xref" href="chapter-24.html#7-第六步--后训练-用-221-条问答把续写模型调成问答模型">第 24 章实战的逐位置表</a>时可以回来对照:结构完全一样,只是被忽略的前缀里多了 576 个图片位置。一条样本里大部分位置都不计 loss。</p>
         </div>
         <p>
           两个阶段用的样本格式相同,区别在于<strong>数据是什么、哪些参数在动</strong>:
@@ -1630,7 +1632,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
               <tr><td><strong>loss</strong></td><td colspan="2">都是预测下一个 token 的交叉熵,只算回答部分(<a class="xref" href="chapter-04.html">第 4 章</a>)</td></tr>
             </tbody>
           </table>
-          <p class="calc-table__cap">数字取自 LLaVA-1.5 的公开配置。对比第 24 章的 221 条问答,规模差了三个多数量级,但做法没有本质区别。</p>
+          <p class="calc-table__cap">数字取自 LLaVA-1.5 的公开配置。对比第 24 章实战里会用到的 221 条问答,规模差了三个多数量级,但做法没有本质区别。</p>
         </div>
         <p>为什么要这样分两步、这样冻结?有三个值得想清楚的点:</p>
         <ul>
@@ -1639,7 +1641,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <li><strong>冻结不等于梯度不经过。</strong>第 1 阶段只有投影层在更新,可 loss 是在回答位置算出来的。梯度要先穿过整个冻结的语言模型,
             经由注意力回到图片位置,再传进投影层(<a class="xref" href="chapter-06.html">第 6 章</a>的链式法则一层层往回传)。“冻结”的意思只是这些参数不更新,不是把梯度挡住。</li>
           <li><strong>第 2 阶段混入纯文字数据,是在对抗遗忘。</strong>只用看图问答去训,语言模型的纯文字能力会退化——
-            正是第 24 章 SFT 之后续写文风被带偏的那种现象。混入一部分纯文字对话,就是那一节提到的“混入原有数据一起训”的做法。</li>
+            正是前面<strong>灾难性遗忘</strong>那个提醒里说的现象(第 24 章实战里你也会亲眼看到 SFT 之后续写文风被带偏)。混入一部分纯文字对话,就是那里提到的“混一定比例的原数据”的做法。</li>
         </ul>
         <p>
           训练好之后,推理时走的是同一个模板:图片经过视觉编码器和投影层,变成 576 个向量,替换掉 <code>&lt;image&gt;</code> 占位符,
@@ -1904,7 +1906,7 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
             <li>预训练(自监督)像长期读书,练出语言、知识和世界模型底座;后训练(SFT → RLHF/DPO → 蒸馏)像进入真实工作,把它调成好用的助手。SFT 数据量远小于预训练,但正好打在“用户指令 → 助手回答”的使用入口上,所以能显著改变体感;它常常仍是交叉熵训练,但通常<strong>只对 assistant/completion 部分计 loss</strong>,prompt 更多是作为条件输入。新的后训练还会用<strong>多教师在线蒸馏</strong>,把数学、代码、Agent 等专项老师的能力压进一个统一模型。</li>
             <li>大模型测评是训练和上线的质检系统:预训练中选 checkpoint,后训练中看指令/安全/幻觉是否改善,上线前做发布门禁,上线后用 A/B、人工抽检和日志发现真实问题;应用层还要把模型、prompt、RAG、工具和产品流程一起测。</li>
             <li>最近方向:推理模型、多模态(patch→ViT→投影→拼序列)、长上下文、MoE——内核仍是 token + Transformer。推理模型的“思考深度”由 effort 条件训练、外部预算、模型学到的停机策略和 runtime 硬限制共同决定;上下文窗口由<strong>位置编码 × 训练长度 × 算力显存</strong>三关中最紧的一关决定,且标称长度≠有效长度。</li>
-            <li>降智/对齐税/遗忘等多半发生在<strong>后训练、蒸馏、量化、MoE 压 k、截断、产品护栏</strong>等环节,先定位链路再判断能力。小模型追上大模型通常靠专精、更长推理或砍掉多模态来换分数,不能只看 benchmark,还要看任务范围、延迟和通用性。</li>
+            <li>降智/对齐税/遗忘等多半发生在<strong>后训练、蒸馏、量化、截断、产品护栏</strong>等环节(理论上 MoE 压 k 也会),先定位链路再判断能力。小模型追上大模型通常靠专精、更长推理或砍掉多模态来换分数,不能只看 benchmark,还要看任务范围、延迟和通用性。</li>
             <li>推理模型常用可验证奖励的强化学习训练;<strong>GRPO</strong> 对同一题采样一组回答,用“分数减组内均值、除以组内标准差”当优势,省掉了 PPO 里那个和大模型一样大的价值网络——代价是每题要多采样几次,且全对/全错的题不提供学习信号。</li>
             <li>它本质是概率预测器,所以会幻觉、有知识截止和偏见——要理性使用,并靠 RAG/工具补救。</li>
           </ul>

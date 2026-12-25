@@ -316,7 +316,7 @@
         <div class="mathblock reveal">
           <var>H</var><sub>out</sub> = <span class="frac"><span><var>H</var> + 2<var>P</var> − <var>K</var><sub>h</sub></span><span><var>S</var></span></span> + 1,
           <var>W</var><sub>out</sub> = <span class="frac"><span><var>W</var> + 2<var>P</var> − <var>K</var><sub>w</sub></span><span><var>S</var></span></span> + 1
-          <span class="label"><var>S</var> = stride, <var>P</var> = padding。实际实现里要求整除,否则边缘会对不上格子。</span>
+          <span class="label"><var>S</var> = stride, <var>P</var> = padding。分数部分除不尽时向下取整(本书 <code>Conv2D</code>/<code>MaxPool2D</code> 就是用整数除法算的),最右/最下凑不满一个窗口的几行几列直接被丢掉。</span>
         </div>
         <div class="table-wrap reveal">
           <table class="calc-table calc-table--wrap">
@@ -494,22 +494,10 @@
           </div>
           <p class="figure__cap">CNN 前半段做的是“提特征”,最后那层线性层做的是“拿这些特征做决策”。</p>
         </div>
-        <figure class="code-walk reveal">
-          <figcaption class="code-walk__file">src/deeplearning/cnn/mini_cnn_classifier.cpp · Flatten + 分类头(精简)</figcaption>
-          <pre class="code-walk__code"><code>pool_.Forward(relu_output, pooled_output);         <b class="cw-tag">1</b>
-flattened = FlattenTensor(pooled_output);          <b class="cw-tag">2</b>
-
-for (int cls = 0; cls &lt; class_num_; cls++) {
-  logits[cls] = fc_bias_[cls];
-  for (int dim = 0; dim &lt; flattened_dim_; dim++)
-    logits[cls] += fc_weight_[cls][dim] * flattened[dim]; <b class="cw-tag">3</b>
-}</code></pre>
-          <ol class="code-walk__notes">
-            <li>先把池化后的特征图准备好。到这一步为止,模型还只是在“看图提特征”。</li>
-            <li><code>Flatten</code> 把多通道二维特征图摊成一个长向量,方便交给普通线性层。</li>
-            <li>最后那层线性层把“看见了哪些特征”汇总成每个类别的分数(logits)。这一步和<a class="xref" href="chapter-23.html">MNIST 的 MLP 输出层</a>在本质上是一回事。</li>
-          </ol>
-        </figure>
+        <p>
+          落到代码里,这一步只有两件事:<code>FlattenTensor</code> 把多通道二维特征图摊成一个长向量,再用一个双层 <code>for</code> 循环做普通线性层,
+          给每个类别算出一个分数(logits)。完整的前向代码放在<a class="xref" href="chapter-13.html#7-对照真实代码-最小-cnn-怎么拼起来">第 7 节“对照真实代码”</a>里,和卷积、ReLU、池化连在一起看更清楚。
+        </p>
 
         <h3>③ 这个最小 CNN 分类网络长什么样?</h3>
         <p>
@@ -744,8 +732,8 @@ for (int cls = 0; cls &lt; class_num_; cls++) {
             <li>先做卷积:拿一组小核在图上滑,把边缘、角点之类的局部花纹提出来。</li>
             <li>再过 ReLU(<a class="xref" href="chapter-07.html">第 7 章</a>),让网络有非线性表达能力。</li>
             <li>池化把特征图“缩一缩”,减少后面计算,也让轻微平移更不容易把结果弄乱。</li>
-            <li>把多通道特征图拉平成一个长向量,准备交给分类头。</li>
-            <li>最后还是一层全连接:把“看见了哪些局部特征”汇总成 10 类分数。也就是说,<strong>CNN 不是不要全连接,而是把它放在最后做决策</strong>。</li>
+            <li>把多通道特征图拉平成一个长向量,准备交给分类头。到这一步为止,模型还只是在“看图提特征”。</li>
+            <li>最后还是一层全连接:把“看见了哪些局部特征”汇总成 10 类分数,这一步和<a class="xref" href="chapter-23.html">MNIST 的 MLP 输出层</a>在本质上是一回事。也就是说,<strong>CNN 不是不要全连接,而是把它放在最后做决策</strong>。</li>
           </ol>
         </figure>
         <div class="callout callout--tip reveal">

@@ -127,7 +127,7 @@
           </div>
           <p>
             点积、加权求和仍是老运算;<strong>新意在于</strong>用三套矩阵把“问什么 / 挂什么标签 / 交什么内容”拆开,
-            而且<strong>注意力权重</strong>(那排 0.93、0.01…)是后面拿 Q·K <strong>现算</strong>的,不是存在 <var>W</var> 里的常数。
+            而且<strong>注意力权重</strong>(那排 0.93、0.01…)是后面拿 Q·K <strong>现算</strong>的,不是存在 <var>W</var> 里的常数(谁是参数、谁是现算的,<a class="xref" href="#先把两样东西彻底分清">第 10 节</a>一次分清)。
             <strong>可它到底怎么“训练出来”的?先记着,第 10 节专门拆;每层是不是同一套矩阵,也在那里讲清。</strong>
           </p>
         </div>
@@ -348,17 +348,23 @@
 
         <h2>6. 自己上手玩一玩</h2>
         <p>
-          道理算通了,再来玩个实时的。下面这个实验台,句子里每个词都有自己的向量;
-          你选一个 query 词,它会<strong>实时</strong>算出打分、softmax 权重和最终加权结果——和你刚才手算的完全是同一套流程。建议试试:
+          道理算通了,再来玩个实时的。下面这个实验台里,句子的 5 个词各有一条 3 维输入向量 <var>x</var>。
+          它和手算走的是<strong>同一条完整链路</strong>:先做第 0 步——让每个 <var>x</var> 分别乘三张 3×3 的
+          <var>W</var><sub>Q</sub>/<var>W</var><sub>K</sub>/<var>W</var><sub>V</sub>,在“第 0 步”表格里列出每个词的 q、k、v;
+          再拿当前 query 的 q 去和每个 k <strong>实时</strong>打分、softmax,最后对 v 加权求和。
+          (三张矩阵是为演示手挑的<strong>示意数值</strong>,不是训练出来的。)建议试试:
         </p>
         <ul>
           <li>切换不同的 query 词,看注意力分布怎么变;</li>
+          <li>取消 <strong>「用 W<sub>Q</sub>/W<sub>K</sub>/W<sub>V</sub> 投影」</strong> 勾选,相当于三张矩阵都换成单位矩阵 <var>I</var>,q = k = v = x:
+            5 个原始向量彼此很像,权重几乎平均分(query 选 attention 时最大才 0.26,还是给了它自己);
+            勾回投影,同一个 attention 会把约 0.64 的注意力集中到 robot 上——这就是“<a class="xref" href="#为什么偏偏要三个一个不行吗">三副面孔</a>”的意义:投影让“想找什么”和“挂什么标签”不必是同一个东西;</li>
           <li>拖动 <strong>Temperature</strong>:调高会让权重更“平均”(谁都看一点),调低会更“尖锐”(死盯少数词);</li>
           <li>勾上 <strong>causal mask</strong>,看它怎么把“后面的词”屏蔽掉(下一节细讲)。</li>
         </ul>
         <div class="figure reveal">
           <div data-lab="attention"></div>
-          <p class="figure__cap">把鼠标悬停在公式里的彩色项上,会高亮它对应的 token / 分数 / 权重区域。</p>
+          <p class="figure__cap">把鼠标悬停在公式里的彩色项上,会高亮它对应的 token / q·k·v 表格 / 分数 / 权重区域。投影矩阵为示意数值;取消投影即 W = I 的对照组。</p>
         </div>
 
         <h2>7. 不能偷看未来:causal mask</h2>
@@ -688,32 +694,18 @@ for (int col = 0; col &lt; n; col++)
         </div>
 
         <h3>先把两样东西彻底分清</h3>
-        <p>注意力里有两种“数”,新手最容易把它们搅成一团:</p>
+        <p>注意力里出现的“数”分两类,新手最容易把它们搅成一团(全章只在这里讲透,后面提到都以此为准):</p>
         <ul>
-          <li><strong>注意力权重</strong>(手算出的那排 [0.93, 0.01, 0.06]):是每次前向<strong>当场用 Q·K 算出来的</strong>,换个句子就变,<strong>不是参数、不用存、也不用训</strong>。</li>
-          <li><strong>三个投影矩阵</strong> <var>W</var><sub>Q</sub>/<var>W</var><sub>K</sub>/<var>W</var><sub>V</sub>(还有输出矩阵 <var>W</var><sub>O</sub>):才是<strong>真正的参数</strong>,和<a class="xref" href="chapter-02.html">第 2 章</a>那些“权重旋钮”一模一样,要靠训练慢慢调、要存进模型文件。</li>
+          <li><strong>现算的中间结果,不是参数</strong>:手算出的那排注意力权重 [0.93, 0.01, 0.06],是每次前向<strong>当场用 Q·K 算出来的</strong>;
+            Q、K、V 向量本身也一样,是输入分别乘矩阵现算的。换个句子就全变,<strong>用完即弃——不存、也不训</strong>。</li>
+          <li><strong>真正的参数</strong>:一层注意力里可训练的<strong>总共就 4 个矩阵</strong> <var>W</var><sub>Q</sub>/<var>W</var><sub>K</sub>/<var>W</var><sub>V</sub>/<var>W</var><sub>O</sub>,
+            每个都是 <var>d</var>×<var>d</var> 的一格格数字,和<a class="xref" href="chapter-02.html">第 2 章</a>那些“权重旋钮”、<a class="xref" href="chapter-23.html">MNIST</a> 里的权重矩阵是同一种东西,
+            要靠训练慢慢调、要存进模型文件(整个模型的完整参数清单见<a class="xref" href="chapter-19.html#那全网参数到底有哪些一张清单">第 19 章</a>)。</li>
         </ul>
         <p>
-          一句话:<strong>被训练的从来不是权重,而是“生产权重的那三个矩阵”。</strong>
-          训练它们,就是在教模型“该拿什么去问、该挂什么标签、该交出什么内容”。
+          一句话:<strong>被训练的从来不是注意力权重,而是“生产权重的那几个矩阵”。</strong>
+          训练它们,就是在教模型“该拿什么去问、该挂什么标签、该交出什么内容”;attention 特别的地方只在<strong>前向怎么算</strong>,不在<strong>怎么学</strong>。
         </p>
-        <div class="callout callout--note reveal">
-          <span class="callout__title">把它彻底钉死:一层注意力的“参数”,就这 4 块矩阵</span>
-          <p>
-            别被“注意力”三个字唬住。这一层里<strong>可训练的参数,总共就 4 个矩阵</strong>——
-            <var>W</var><sub>Q</sub>、<var>W</var><sub>K</sub>、<var>W</var><sub>V</sub>、<var>W</var><sub>O</sub>,
-            每个都是 <var>d</var>×<var>d</var> 的一格格数字,<strong>和 <a class="xref" href="chapter-23.html">MNIST</a> 里的权重矩阵是同一种东西</strong>,没有任何神秘。
-          </p>
-          <p>
-            <strong>· 它们怎么更新?</strong> 和 MNIST 一字不差:反向传播算出每个格子的梯度,再 <code>新值 = 旧值 − 学习率 × 梯度</code>(见本节末代码)。<br />
-            <strong>· 那排 [0.93, 0.01, 0.06] 注意力权重呢?</strong> 不是参数,是每次前向拿 Q·K <strong>现算</strong>的中间结果,用完即弃——不存、也不训。<br />
-            <strong>· Q、K、V 向量呢?</strong> 也是现算的(输入分别乘这几个矩阵),同样不是参数。
-          </p>
-          <p>
-            所以“<strong>训练注意力</strong>”= 只训这 4 个矩阵,学习机制和 MNIST 完全相同;attention 特别的地方只在<strong>前向怎么算</strong>,不在<strong>怎么学</strong>。
-            整个模型的完整参数清单,见<a class="xref" href="chapter-19.html">第 19 章</a>。
-          </p>
-        </div>
 
         <h3>老三样:前向 → 算损失 → 反向传播 → 微调</h3>
         <p>这三个矩阵和网络里其它所有参数一样,走的还是第 5、6 章那条流水线:</p>
@@ -766,7 +758,7 @@ output_optimizer_.Apply(output_weight_, grad_output_weight, learning_rate);  <b 
             <strong>· Q、K、V 是三个不同的词吗?</strong> 不是。它们是<strong>同一个词</strong>乘三个矩阵得到的三副面孔。<br />
             <strong>· 只有 query 那个词在动吗?</strong> 不是。句子里<strong>每个词都会轮流当一次 query</strong>,各走一遍四步,得到自己的新向量,上面只演示了“它”。<br />
             <strong>· 注意力会改变词的个数吗?</strong> 不会。进去 <var>n</var> 个词,出来还是 <var>n</var> 个词,只是每个词的向量被“上下文增强”了。<br />
-            <strong>· 权重是训练出来的参数吗?</strong> 不是。权重是每次<strong>当场用 Q·K 算</strong>的;被训练的是 <var>W</var><sub>Q</sub>/<var>W</var><sub>K</sub>/<var>W</var><sub>V</sub>/<var>W</var><sub>O</sub> 这几个矩阵。<br />
+            <strong>· 权重是训练出来的参数吗?</strong> 不是,它每次现算;被训练的是那 4 个矩阵(见<a class="xref" href="#先把两样东西彻底分清">上面</a>)。<br />
             <strong>· 每层共用同一套 W 吗?</strong> <strong>不共用</strong>。堆 N 层 Block 就有 N 套矩阵;但每一套的更新公式都是 <code>θ ← θ − lr·∇θ</code>。<br />
             <strong>· self / cross 有啥区别?</strong> Q、K、V 都来自同一句话叫 <strong>self-attention</strong>;若 Q 来自一句、K/V 来自另一句(如翻译时解码器看编码器),就叫 <strong>cross-attention</strong>。
           </p>

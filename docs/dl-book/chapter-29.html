@@ -58,7 +58,7 @@
         <p>
           硅之所以重要,不是因为它“天生会计算”,而是因为它刚好站在两个极端之间:
           金属太容易导电,橡胶太不导电,它们都不方便做可控开关。硅是半导体,导电能力可以被杂质、电场和结构精细调节。
-          <strong>计算机需要的不是一根永远通电的线,而是一亿亿个听话的开关。</strong>
+          <strong>计算机需要的不是一根永远通电的线,而是成百亿上千亿个听话的开关——今天一颗高端芯片里的晶体管就已经是这个量级。</strong>
         </p>
 
         <div class="figure reveal">
@@ -344,13 +344,13 @@
         </p>
         <div class="table-wrap reveal">
           <table class="calc-table calc-table--wrap">
-            <thead><tr><th>栅极信号</th><th>源极到漏极</th><th>数字抽象</th></tr></thead>
+            <thead><tr><th>栅极信号</th><th>源极到漏极(以 NMOS 为例)</th><th>栅极电平对应的逻辑值</th></tr></thead>
             <tbody>
               <tr><td>低电压</td><td>不导通</td><td>0</td></tr>
               <tr><td>高电压</td><td>导通</td><td>1</td></tr>
             </tbody>
           </table>
-          <p class="calc-table__cap">真实电路比这复杂,但入门时先记住这一层:晶体管就是可以被电压控制的开关。</p>
+          <p class="calc-table__cap">真实电路比这复杂,但入门时先记住这一层:晶体管就是可以被电压控制的开关。注意 0/1 指的是<strong>电平高低</strong>(高电平 = 1、低电平 = 0),不是“导通 = 1”;PMOS 恰好反过来,栅极低电平时导通——下面的 CMOS 反相器正是利用了这一点。</p>
         </div>
 
         <div class="figure reveal">
@@ -492,6 +492,8 @@
           今天的 CPU/GPU 不会主要靠二极管和 BJT 三极管搭逻辑门,而是用 CMOS。最小的 CMOS 门是<strong>反相器</strong>:
           上面一个 PMOS 负责把输出拉到高电压,下面一个 NMOS 负责把输出拉到低电压。输入为 0 时,上面的 PMOS 打开、下面的 NMOS 关闭,
           输出被拉高;输入为 1 时正好相反,输出被拉低。于是它实现了 NOT。
+          再加两个管子就是 <strong>NAND(与非)门</strong>:两个 NMOS 串联接地、两个 PMOS 并联接电源,只有两个输入都为 1 时输出才被拉低;把串并联对调就是 NOR(或非)。
+          NAND 只要 4 个管子,比 AND 还省(CMOS 里的 AND 其实是 NAND 后面再接一个反相器),而且是<strong>通用门</strong>——只用 NAND 就能拼出 NOT、AND、OR 乃至任何逻辑电路,所以它是 CMOS 设计里最常用的基本门之一。
         </p>
         <div class="figure reveal">
           <div class="diagram">
@@ -1065,7 +1067,7 @@
           <details class="quiz__item">
             <summary class="quiz__q">问题 2:一个晶体管为什么能表示 0/1?</summary>
             <div class="quiz__a">
-              <p>因为它可以被控制在导通或不导通两种状态。电路把低电压范围解释成 0,高电压范围解释成 1。真实电压是连续的,但数字电路把它切成两个稳定区间。</p>
+              <p>因为它可以被控制在导通或不导通两种状态,从而把输出节点稳稳拉到高电压或低电压。电路把低电压范围解释成 0,高电压范围解释成 1——0/1 说的是电平高低,而不是“导通 = 1”(CMOS 反相器里输入为 1 时 NMOS 导通,输出反而是 0)。真实电压是连续的,但数字电路把它切成两个稳定区间。</p>
             </div>
           </details>
           <details class="quiz__item">

@@ -356,9 +356,8 @@
           <span class="label">形状 <strong>[2×2]·[2×1]=[2×1]</strong>,和<a class="xref" href="chapter-01.html#41-矩阵--向量--一堆点积">第 1 章 4.1</a> 那个例子一模一样;矩阵<strong>第 <var>o</var> 行</strong>点乘输入,正好还原第 1 步那个 <var>net</var><sub>1<var>o</var></sub></span>
         </div>
         <p>
-          验证一下矩阵<strong>第 1 行</strong>:<code>[w₁₀₀ w₁₀₁] · [out₀₀; out₀₁] = w₁₀₀·out₀₀ + w₁₀₁·out₀₁</code>,再加 <var>b</var><sub>10</sub>——
-          正是上面 <var>net</var><sub>10</sub> 那一行。<strong>矩阵乘法没算任何新东西,只是把“逐个神经元的加权求和”一次性摆平。</strong>
-          所以那块 <var>W</var><sub>1</sub> 就是仓库代码里的 <code>neuron_weight_[1]</code>,<code>neuron_weight_[1][o][i]</code> 就是它第 <var>o</var> 行第 <var>i</var> 列。写成通用形式:
+          “矩阵 × 向量 = 一堆点积”这件事,<a class="xref" href="chapter-01.html#41-矩阵--向量--一堆点积">第 1 章 4.1</a> 已经讲透,这里不再重算;<strong>矩阵乘法没算任何新东西,只是把“逐个神经元的加权求和”一次性摆平。</strong>
+          本章只需记住一条对应关系:那块 <var>W</var><sub>1</sub> 就是仓库代码里的 <code>neuron_weight_[1]</code>,<code>neuron_weight_[1][o][i]</code> 就是它第 <var>o</var> 行第 <var>i</var> 列。写成通用形式:
         </p>
         <div class="mathblock reveal">
           <var>net</var><sub><var>l</var></sub> = <var>W</var><sub><var>l</var></sub> · <var>out</var><sub><var>l</var>−1</sub> + <var>b</var><sub><var>l</var></sub>
@@ -415,30 +414,11 @@
           相邻两层“列对行”严丝合缝(前一层输出 2 维,后一层 <var>W</var> 就得有 2 列),这正是<a class="xref" href="chapter-01.html#43-形状-能不能乘乘出来多大看一眼就知道">第 1 章 4.3</a> 的形状规则“中间对齐、两头留下”在整张网络上的连锁体现。
         </p>
         <p>
-          小网络里每个 <var>W</var> 只是 2×2 或 1×2,换成仓库那个 MNIST 网络 <code>784→128→64→10</code>,<strong>公式一字不改</strong>,只是每层的行列数换成真实维度——同一条“维度流水线”变长、变宽而已:
+          换成仓库那个 MNIST 网络 <code>784→128→64→10</code>,<strong>公式一字不改</strong>,只是 <var>W</var><sub>1</sub>、<var>W</var><sub>2</sub>、<var>W</var><sub>3</sub> 依次变成 <code>[128×784]</code>、<code>[64×128]</code>、<code>[10×64]</code>:784 维进、10 维概率出,同一条“维度流水线”变长、变宽而已(“<code>784→128</code>”这种写法怎么读,见<a class="xref" href="chapter-01.html#43-形状-能不能乘乘出来多大看一眼就知道">第 1 章 4.3</a>)。
+          再把<strong>一整批</strong>样本(<a class="xref" href="chapter-05.html">第 5 章</a>的 minibatch)按行堆成 <var>X</var> <code>[B×784]</code>,一层前向就成了<strong>矩阵 × 矩阵</strong>
+          <var>Z</var><sub>1</sub> = <var>X</var>·<var>W</var><sub>1</sub><sup>T</sup> + <var>b</var><sub>1</sub>,形状 <code>[B×784]·[784×128] = [B×128]</code>——数据放左边为什么要配个转置,见<a class="xref" href="chapter-01.html#42-矩阵--矩阵-把很多次点积一次算完">第 1 章 4.2</a>“数据在左、权重在右”那段。
+          这种矩阵×矩阵就是所谓 GEMM,也是 GPU 能大规模并行加速的根本(<a class="xref" href="chapter-21.html">第 21 章</a>)。
         </p>
-        <div class="table-wrap reveal">
-          <table class="calc-table calc-table--wrap">
-            <thead><tr><th>这一层</th><th>权重矩阵 <var>W</var></th><th>这一层的运算(矩阵 × 列向量)→ 输出</th></tr></thead>
-            <tbody>
-              <tr><td>输入</td><td>—</td><td>一张图拉直成 <code>[784×1]</code> 一列</td></tr>
-              <tr><td>第 1 层</td><td><var>W</var><sub>1</sub> <code>[128×784]</code></td><td><code>[128×784]·[784×1]=[128×1]</code>,过 ReLU</td></tr>
-              <tr><td>第 2 层</td><td><var>W</var><sub>2</sub> <code>[64×128]</code></td><td><code>[64×128]·[128×1]=[64×1]</code>,过 ReLU</td></tr>
-              <tr><td>输出层</td><td><var>W</var><sub>3</sub> <code>[10×64]</code></td><td><code>[10×64]·[64×1]=[10×1]</code>,再 softmax</td></tr>
-            </tbody>
-          </table>
-          <p class="calc-table__cap">和上面 2×2 那步<strong>形状规则完全一致</strong>(中间对齐、两头留下);784 维进、10 维概率出。</p>
-        </div>
-        <p>
-          再把<strong>一整批</strong>样本(<a class="xref" href="chapter-05.html">第 5 章</a>的 minibatch)按行堆成一个矩阵 <var>X</var> <code>[B×784]</code>,
-          那连“逐个样本”的循环都省了,一层前向直接是<strong>矩阵 × 矩阵</strong>:
-        </p>
-        <div class="mathblock reveal">
-          <var>Z</var><sub>1</sub> = <var>X</var> · <var>W</var><sub>1</sub><sup>T</sup> + <var>b</var><sub>1</sub>
-          &nbsp;→&nbsp;
-          <code>[B×784]·[784×128] = [B×128]</code>
-          <span class="label">一批 B 张图一次算完;这种“矩阵×矩阵”就是所谓 GEMM,也是 GPU 能大规模并行加速的根本(<a class="xref" href="chapter-21.html">第 21 章</a>)</span>
-        </div>
         <div class="callout callout--note reveal">
           <span class="callout__title">代码里是 for 循环,数学骨架是矩阵乘</span>
           <p>
@@ -473,7 +453,7 @@
 neuron_delta_[last][b][o] = delta;                                       <b class="cw-tag">4</b></code></pre>
           <ol class="code-walk__notes">
             <li>若是 softmax + 交叉熵,直接用那个漂亮结果 <var>δ</var> = <var>p</var> − <var>t</var>。</li>
-            <li>否则,先算损失对输出的导数 <code>DerivLoss</code>(<a class="xref" href="chapter-04.html">第 4 章</a>)。</li>
+            <li>否则,先算损失对输出的导数 <code>DerivLoss</code>(<a class="xref" href="chapter-04.html">第 4 章</a>)。末尾的 <code>/ out_dim</code> 是因为第 4 章的 loss 对输出维度取了平均,求导时这个 1/输出维度数 跟着带出来(softmax 分支的 <var>p</var> − <var>t</var> 则没有这一项)。</li>
             <li>再乘上激活函数的导数 <code>DerivActivate</code>。注意它<strong>同时</strong>用到了 <code>preact</code>(也就是前向存下的 <var>z</var>)和 <code>output</code>——这就是第 2、3 章埋的伏笔:有些激活(如 GELU)必须知道 <var>z</var> 才能求导。</li>
             <li>把末层每个神经元的 <var>δ</var> 存进 <code>neuron_delta_</code>,作为往回传的起点。</li>
           </ol>
@@ -542,18 +522,13 @@ neuron_delta_[last][b][o] = delta;                                       <b clas
         <p>
           到这里你可能有个很实在的困惑:上面推的 <var>δ</var>·<var>a</var> 全是<strong>一个数对一个数</strong>求导(和 MNIST 里那个 <code>double</code> 一样)。
           可到了<a class="xref" href="chapter-18.html">第 18 章</a>的 Transformer,一层就是 <code>Y = X·W</code>——<strong>X 是矩阵、W 是矩阵、输出还是矩阵</strong>。
-          那“矩阵对矩阵求导”是个什么怪物?导数难道是个四维的东西?这一节把它讲穿。(其中“梯度和参数同形状、<code>Xᵀ·G</code> 怎么来的”这套数学基础,<a class="xref" href="chapter-01.html#7-矩阵与向量求导-其实就是一堆标量求导打包">第 1 章 §7</a> 已经先垫过,这里落到反向传播上。)
+          那“矩阵对矩阵求导”是个什么怪物?导数难道是个四维的东西?
         </p>
-
-        <div class="callout callout--tip reveal">
-          <span class="callout__title">先破除误解:根本没有“矩阵对矩阵”这种恐怖东西</span>
-          <p>
-            记住一条铁律:<strong>梯度永远和参数本身同形状</strong>。<code>W</code> 是 <code>[d×d]</code> 的矩阵,那 <code>∂L/∂W</code> 也就是个 <code>[d×d]</code> 的矩阵——
-            里面<strong>每一个 <code>∂L/∂W[i][j]</code> 都只是一个普通的数</strong>,就是“loss 对这<strong>一个</strong>权重的偏导”,和 MNIST 那个 <code>double</code> 一模一样。
-            所以“对矩阵求导”不是新东西,它只是<strong>把 <code>d×d</code> 个“MNIST 式的标量求导”打包放进一张同样大小的表</strong>。
-            你不是在对“矩阵”求导,你是在<strong>同时对矩阵里每个格子求导</strong>,结果自然排成同样形状的一张表。
-          </p>
-        </div>
+        <p>
+          <strong>没有这种怪物。</strong><a class="xref" href="chapter-01.html#7-矩阵与向量求导-其实就是一堆标量求导打包">第 1 章 §7</a> 已经立过一条铁律:<strong>梯度永远和参数同形状</strong>,
+          <code>W</code> 是 <code>[d×d]</code>,<code>∂L/∂W</code> 也是 <code>[d×d]</code>,里面每一格都只是“loss 对这<strong>一个</strong>权重”的普通偏导,和 MNIST 那个 <code>double</code> 一模一样。
+          那一节只给了直觉、把 <code>Xᵀ·G</code> 的推导留到了这里——下面就盯住一个格子推,再把所有格子打包,并落到反向传播上。
+        </p>
 
         <h3>从单个权重推起:还是那条链式法则</h3>
         <p>
@@ -585,14 +560,10 @@ neuron_delta_[last][b][o] = delta;                                       <b clas
           = <var>X</var><sup>T</sup> · <var>G</var>
           <span class="label">一次矩阵乘,就把 W 里<strong>几百万个参数的梯度全部同时</strong>算出来了</span>
         </div>
-        <div class="callout callout--note reveal">
-          <span class="callout__title">这就是全部魔法</span>
-          <p>
-            你本来要对 <code>d×d</code> 个权重<strong>逐个</strong>做 MNIST 式求导,但因为每个格子的公式长得<strong>一模一样、只是下标不同</strong>,
-            它们天然拼成了<strong>一次矩阵乘法</strong>。矩阵求导不是一套新规则,而是<strong>把一大堆相同的标量求导“批发”成一次矩阵运算</strong>。
-            这也顺带回答了一个常见担心:更新 <code>W</code> 里几百万个参数,<strong>不是循环几百万次,而是一次矩阵乘</strong>——GPU 一步就刷完。
-          </p>
-        </div>
+        <p>
+          这就兑现了第 1 章 §7 那句“能用一次矩阵乘算完”:<code>d×d</code> 个格子的公式<strong>一模一样、只差下标</strong>,于是天然拼成一次矩阵乘——
+          算出 <code>W</code> 里几百万个参数的梯度,<strong>不是循环几百万次,而是一次矩阵乘</strong>,GPU 一步就刷完。
+        </p>
 
         <h3>落到那个小网络:反向每一步的矩阵长什么样</h3>
         <p>
@@ -748,7 +719,7 @@ neuron_delta_[last][b][o] = delta;                                       <b clas
         </p>
         <div class="mathblock reveal">
           相对误差 = |<var>g</var><sub>数值</sub> − <var>g</var><sub>解析</sub>| / ( |<var>g</var><sub>数值</sub>| + |<var>g</var><sub>解析</sub>| )
-          <span class="label">用 double 精度时:≈ 10⁻⁹ 说明公式完全正确;10⁻⁵ 左右值得怀疑;10⁻² 以上基本肯定写错了</span>
+          <span class="label">用 double 精度时:≈ 10⁻⁹ 说明公式完全正确;逼近 10⁻⁵ 就值得怀疑(所以下面的测试把 10⁻⁵ 当作及格上限);10⁻² 以上基本肯定写错了</span>
         </div>
         <p>
           还有个小问题:Transformer 一层的输出是个<strong>矩阵</strong>,不是一个 loss 标量,怎么检验?窍门是<strong>随机造一个 loss</strong>:
@@ -777,7 +748,7 @@ for (int i = 0; i &lt; seq_len; ++i)
             <li>正常跑一次前向,存好反向要用的中间值。</li>
             <li>把随机矩阵 <var>R</var>(代码里叫 <code>projection</code>)当作上游梯度,跑一次手写的反向传播,拿到解析梯度 <code>grad_input</code>。</li>
             <li>对输入的<strong>每一个</strong>元素,往上、往下各推 <code>eps</code>(取 10⁻⁵),各跑一次前向。</li>
-            <li>算两者的相对误差,记下最大的那个;测试要求它小于 10⁻⁵。</li>
+            <li>算两者的相对误差,记下最大的那个;测试要求它小于 10⁻⁵——这是一条宽松的及格线,正确实现实际落在 10⁻¹⁰ ~ 10⁻⁸,远在它下面。</li>
           </ol>
         </figure>
         <p>

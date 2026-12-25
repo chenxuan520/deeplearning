@@ -250,6 +250,15 @@
           <li><strong>ROC 曲线</strong>:横轴“误报率”、纵轴“召回率”。曲线下面积 <strong>AUC</strong> 用一个数概括整体好坏——<strong>1.0 完美、0.5 等于瞎猜</strong>。</li>
         </ul>
         <p class="muted">一句话:报一个指标前先想清楚它是在<strong>哪个门槛</strong>下算的;要比较模型的整体能力,用 AUC 这种“扫遍所有门槛”的数更公平。</p>
+        <div class="figure reveal">
+          <div data-lab="metric-threshold"></div>
+          <p class="figure__cap">
+            动手玩:三个滑块分别控制正例(欺诈)比例、模型区分能力 d 和判定门槛。默认就是上面的欺诈例子:1000 笔里 10 笔欺诈,TP/FP/FN/TN = 8/20/2/970,
+            准确率 97.8% 反而<strong>低于</strong>“全猜正常”笨基线的 99%。点“全猜正常”,看精确率变成 0/0 未定义、召回归零,准确率却一下子“变好”;
+            再把正例比例拖到 50%,笨基线跌到 50%,准确率才重新有参考价值。拖门槛观察精确率和召回“按下葫芦浮起瓢”,而 AUC 纹丝不动。
+            这是<strong>示意模型</strong>:两类分数各服从一个钟形分布,格子里的人数按期望值四舍五入。
+          </p>
+        </div>
 
         <h3>多分类怎么办(如 MNIST 10 类)</h3>
         <p>
@@ -303,7 +312,7 @@ pixel_value = raw_pixel / 255.0;                <b class="cw-tag">1</b></code></
         <h3>归一化还是标准化?怎么选</h3>
         <ul>
           <li><strong>[0,1] 归一化</strong>:数据有<strong>明确上下界</strong>时最自然(像素 0~255、百分比 0~100%)。缺点是对异常值敏感——一个超大值会把其余全压扁。</li>
-          <li><strong>标准化(zero-mean)</strong>:数据近似<strong>钟形分布</strong>、或各特征量纲差异大时更稳,对异常值也更耐受,是深度网络里最常用的一种。</li>
+          <li><strong>标准化(zero-mean)</strong>:数据近似<strong>钟形分布</strong>、或各特征量纲差异大时更稳,是深度网络里最常用的一种。它受异常值的影响通常比 [0,1] 归一化小一些,但均值和标准差本身也会被极端值拉偏;异常值真的多时,可改用中位数和四分位距(IQR)来缩放,即 <strong>robust scaling</strong>。</li>
           <li><strong>别漏了非数值特征</strong>:类别型(如“星期几”“城市”)一般转成 <strong>one-hot</strong> 编码;有<strong>缺失值</strong>要先填补(常用训练集的均值/众数)——同样只用训练集的统计量。</li>
         </ul>
 
@@ -355,7 +364,7 @@ pixel_value = raw_pixel / 255.0;                <b class="cw-tag">1</b></code></
         <p>真上手训练,十有八九会遇到“不对劲”。按这个顺序排查,能解决大部分问题:</p>
         <ul>
           <li><strong>损失是 NaN / 直接发散</strong> → 学习率太大,先调小 10 倍;检查有没有忘了归一化;考虑梯度裁剪(<a class="xref" href="chapter-09.html">第 9 章</a>)。</li>
-          <li><strong>损失几乎不降</strong> → 学习率太小,或模型太弱/激活选错(<a class="xref" href="chapter-07.html">第 7 章</a>);先确认能在<strong>一小撮数据上过拟合</strong>(连背都背不下来,说明代码有 bug)。</li>
+          <li><strong>损失几乎不降</strong> → 学习率太小,或模型太弱/激活选错(<a class="xref" href="chapter-07.html">第 7 章</a>);先确认能在<strong>一小撮数据上过拟合</strong>(做法见下面的“黄金第一步”)。</li>
           <li><strong>训练降、验证不降甚至回升</strong> → 过拟合,上正则化(<a class="xref" href="chapter-10.html">第 10 章</a>):weight decay、Dropout、early stop、更多数据。</li>
           <li><strong>训练/验证差距很大又都不好</strong> → 可能数据有问题(标签错、泄漏、分布不一致),回头查数据。</li>
           <li><strong>分数看着不错,但吃不准好不好</strong> → 回到<a class="xref" href="chapter-11.html#3-只看准确率会骗人">笨基线</a>比一比:没明显超过基线,先别调参,查数据和指标选得对不对。</li>
@@ -364,7 +373,7 @@ pixel_value = raw_pixel / 255.0;                <b class="cw-tag">1</b></code></
           <span class="callout__title">黄金第一步:先过拟合一小撮</span>
           <p>
             拿 <strong>10 条样本</strong>让模型<strong>死记到损失≈0</strong>。如果连这都做不到,基本是代码/数据管道有 bug,
-            而不是“模型不够强”。这一招能帮你在浪费大量算力前,先揪出低级错误。
+            而不是“模型不够强”,也别急着去拧<a class="xref" href="chapter-09.html#9-训练不稳先拧本章这几个旋钮">学习率、调度器这些旋钮</a>。这一招能帮你在浪费大量算力前,先揪出低级错误。
           </p>
         </div>
 
@@ -430,5 +439,6 @@ pixel_value = raw_pixel / 255.0;                <b class="cw-tag">1</b></code></
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

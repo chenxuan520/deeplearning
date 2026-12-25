@@ -255,7 +255,7 @@ double CrossEntropyLoss::DerivLoss(double target, double output) {
         <p>
           做法也很直接:先把每个输出维度的损失加起来,再除以输出维度数。这里取<strong>平均</strong>而不是只求和,
           主要是为了让损失的尺度更稳定。输出维度从 2 变成 10 时,
-          如果只求和,数值会天然变大很多;取平均后,不同输出维度数量的任务更容易比较,学习率也不用因为维度数变化而大幅重调。
+          如果只求和,数值会天然变大很多;取平均后,不同输出维度数量的任务更容易比较,学习率也不用因为维度数变化而大幅重调。顺带提醒一个代码细节:走 softmax 分支时,仓库反向传播用的末层梯度是上面那个<strong>没除以输出维度数</strong>的 <var>p</var> − <var>t</var>,而显示出来的 loss 却按维度取了平均——两者的尺度差了一个常数倍。它不改变梯度方向,效果只相当于把学习率乘了个常数,看 loss 数值时心里有数即可。
         </p>
         <figure class="code-walk reveal">
           <figcaption class="code-walk__file">src/deeplearning/loss/loss_base.cpp · AverageLoss</figcaption>

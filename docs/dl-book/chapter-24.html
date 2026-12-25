@@ -122,20 +122,43 @@ Vocabulary: [第] [一] [回] [宴] [桃] [园] [豪] [杰] [...               <
           </ol>
         </figure>
         <figure class="code-walk reveal">
-          <figcaption class="code-walk__file">character_tokenizer.cpp / token_embedding.cpp · init 这一行里面做了什么</figcaption>
-          <pre class="code-walk__code"><code>// ① 扫语料建词表:见过的跳过,新字符分配下一个 id(首次出现顺序)
-for (char ch : text) {
-  if (char_to_id.count(ch) != 0) continue;
-  char_to_id[ch] = vocabulary.size();
-  vocabulary.push_back(ch);
+          <figcaption class="code-walk__file">utf8_char_tokenizer.cpp / token_embedding.cpp · init 这一行里面做了什么</figcaption>
+          <pre class="code-walk__code"><code>// ① SplitUtf8:看首字节判断这个字占几个字节,整字切下来(汉字通常 3 字节)
+for (int pos = 0; pos &lt; static_cast&lt;int&gt;(text.size());) {
+  const unsigned char first = static_cast&lt;unsigned char&gt;(text[pos]);
+  int length = 0;
+  if ((first &amp; 0x80) == 0) {
+    length = 1;
+  } else if ((first &amp; 0xE0) == 0xC0) {
+    length = 2;
+  } else if ((first &amp; 0xF0) == 0xE0) {
+    length = 3;
+  } else if ((first &amp; 0xF8) == 0xF0) {
+    length = 4;
+  } else {
+    return false;
+  }
+  // ... (各分支里的 codepoint 计算、续字节与合法性校验略) ...
+  tokens.push_back(text.substr(pos, length));
+  pos += length;
 }                                                                  <b class="cw-tag">1</b>
 
-// ② 建 embedding 表并按 Xavier-uniform 随机初始化
-const double limit = std::sqrt(6.0 / (vocab_size + model_dim));
-std::uniform_real_distribution&lt;double&gt; dist(-limit, limit);       <b class="cw-tag">2</b>
+// ② BuildVocabularyFromText:见过的跳过,新字分配下一个 id(首次出现顺序)
+for (const auto &amp;token : tokens) {
+  if (token_to_id.count(token) != 0) {
+    continue;
+  }
+  token_to_id[token] = static_cast&lt;int&gt;(vocabulary.size());
+  vocabulary.push_back(token);
+}                                                                  <b class="cw-tag">2</b>
 
-// ③ 存盘:结构+权重写 .param(二进制),字符表写 .param.vocab(纯文本) <b class="cw-tag">3</b></code></pre>
+// ③ 建 embedding 表并按 Xavier-uniform 随机初始化(token_embedding.cpp)
+const double limit = std::sqrt(6.0 / (vocab_size_ + model_dim_));
+std::uniform_real_distribution&lt;double&gt; dist(-limit, limit);       <b class="cw-tag">3</b>
+
+// ④ 存盘:结构+权重写 .param(二进制),字符表写 .param.vocab(纯文本) <b class="cw-tag">4</b></code></pre>
           <ol class="code-walk__notes">
+            <li>这一步是 <code>utf8-char</code> 和默认字节级 <code>char</code> 分词器(<code>character_tokenizer.cpp</code> 里是 <code>for (char ch : text)</code> 逐字节建表)的唯一区别:先按 UTF-8 规则把一个汉字的 3 个字节当成一个整体切下来,再去建表。</li>
             <li>所以词表顺序就是"语料开头长什么样"的顺序(《三国演义》开头是「第一回宴桃园…」,故「第」拿 0 号);两个模型的词表不能互换,<code>LoadModel</code> 时会校验词表大小一致。</li>
             <li>Xavier 均匀分布(<a class="xref" href="chapter-09.html">第 9 章</a>讲的初始化)按 <code>rand_seed</code> 可复现——同一个种子,两次 init 出来的模型一模一样。</li>
             <li>一个模型是两个文件,拷贝/备份必须成对;词表文件里还能看到 tokenizer 类型(<code>utf8-char</code>)。完整格式约定见 <code>docs/mini-lm-demo.md</code>。</li>
@@ -166,7 +189,7 @@ backbone_type_    = BACKBONE_DECODER  // causal mask,不能偷看未来  <b clas
 max_context_size_ = 48    // 上下文窗口:一次最多看 48 个字         <b class="cw-tag">7</b></code></pre>
           <ol class="code-walk__notes">
             <li>词表大小同时决定 embedding 行数和 LM 输出头宽度(<a class="xref" href="chapter-19.html">第 19 章</a>)。</li>
-            <li><code>model_dim</code> 是信息流动的“管道宽度”,<strong>训练成本按平方增长</strong>——从 32 提到 128,每样本耗时大约贵 16 倍;真实大模型是几千。</li>
+            <li><code>model_dim</code> 是信息流动的“管道宽度”,<strong>Block 里的矩阵乘成本按平方增长</strong>——从 32 提到 128,注意力投影和 FFN 这部分大约贵 16 倍;但 embedding 查表和输出头只随它线性增长(这里输出头还很宽),所以整体每样本耗时的涨幅会小于 16 倍。真实大模型是几千。</li>
             <li>头数必须整除 model_dim(每个头均分维度,128/4 = 每头 32 维)。</li>
             <li>FFN 隐藏宽度,惯例取 model_dim 的 4 倍左右。</li>
             <li>每多一层 Block,能力和耗时同涨;Block 数量直接决定“深度”。</li>
@@ -246,7 +269,7 @@ nohup ./bin/mini_lm train --model sanguo.param \
   --sample-stride 48 --skip-final-eval > train2.log 2>&1 &          <b class="cw-tag">2</b></code></pre>
           <ol class="code-walk__notes">
             <li><code>--resume-checkpoint</code> 语义:<code>--epochs</code> 传的是<strong>目标总轮数</strong>,不是"再训几轮"——已完成 3 轮 + 目标 12 = 再训 9 轮。注意 checkpoint 只存权重、词表和训练轮数,<strong>不保存 Adam 的动量状态</strong>,恢复后优化器冷启动(短期 loss 可能小波动,教学项目可接受)。</li>
-            <li><code>--skip-final-eval</code>:训练末尾默认会对全部样本再做一次全量评估(stride=1 的 57 万份,在这个里就是再白等几个小时),我们是"每轮看日志"党,直接跳过。</li>
+            <li><code>--skip-final-eval</code>:训练末尾默认会把这次训练用的全部样本再完整评估一遍 loss——复用的是按 <code>--sample-stride 48</code> 切好的那 11,907 份,不是 stride=1 的 57 万份——相当于又多跑一遍不带反向的全量前向、白等一阵;我们是"每轮看日志"党,直接跳过。</li>
           </ol>
         </figure>
         <figure class="code-walk reveal">

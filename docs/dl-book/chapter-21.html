@@ -297,8 +297,9 @@
           数字存得越“精细”,占的空间越大。一个小数默认用 32 位(float32)存;但训练/推理其实用不了那么精确。
         </p>
         <ul>
-          <li><span class="pill">混合精度训练</span>训练时把大部分数值改用 <strong>16 位</strong>(float16/bf16)存和算,显存直接减半、还更快;
-          少数对精度敏感的地方仍用 32 位兜底,所以叫“混合”。</li>
+          <li><span class="pill">混合精度训练</span>训练时把大部分计算改用 <strong>16 位</strong>(float16/bf16)来做:矩阵乘更快,激活值占的显存和搬运带宽也差不多减半;
+          少数对精度敏感的地方仍用 32 位兜底(比如另存一份 32 位的“主权重”专门用来更新),所以叫“混合”。
+          注意它<strong>不会让参数那部分显存直接减半</strong>:配 Adam 时每个参数仍约 16 字节(16 位权重 2 + 16 位梯度 2 + 32 位主权重 4 + Adam 的 m、v 各 4),省下的主要是激活值显存和带宽。</li>
           <li><span class="pill">量化(quantization)</span>推理时更狠,把权重压到 <strong>8 位甚至 4 位</strong>整数。
           这就是你能在个人电脑上跑“量化版”开源模型的原因。</li>
         </ul>
@@ -307,6 +308,17 @@
           <p>
             无损音乐(float32)音质完美但文件巨大;压成 MP3(int8/int4)体积骤减,大多数人几乎听不出差别。
             量化同理:用一点点几乎察觉不到的精度损失,换来<strong>好几倍</strong>的显存和速度收益,让大模型能“瘦身”下沉到消费级设备。
+          </p>
+        </div>
+        <div class="figure reveal">
+          <div data-lab="gpu-memory-calc"></div>
+          <p class="figure__cap">
+            动手算一算:在「① 训练」里挑个模型,看权重(蓝)、梯度(青)、32 位主权重(黄)、优化器状态(红)怎么叠成<strong>每参数 16 字节</strong>;
+            把训练方式切到「FP32 全精度 + Adam」,总量一点没变——这就是上面说的“混合精度不会让参数那部分减半”。
+            紫色的激活值只是<strong>粗估</strong>,随 batch、序列长度、层数和是否重计算变化很大。再把 ZeRO 和卡数拉起来,
+            看每张卡的负担怎么被摊薄(相当于<a class="xref" href="chapter-21.html#①-数据并行-人手一份模型各看一部分数据">数据并行</a>的省显存版)。
+            切到「② 推理」,把权重换成 INT8/INT4,再拉大上下文长度和并发 batch,看<a class="xref" href="chapter-21.html#①-kv-cache-旧上下文的-kv-不要反复算">KV cache</a>怎么反超权重;
+            Llama 3 用的 GQA 让 KV cache 只有“每个头各存一份”时的 1/8。所有数字都是示意粗算(1 GB 按 10<sup>9</sup> 字节,不含框架开销),预设取自公开配置。
           </p>
         </div>
         <h2>5. 把模型切到多卡:三种并行</h2>
@@ -2020,11 +2032,12 @@ Router / Policy Engine
 
         <p class="muted">
           硬件和并行搞定,模型终于能跑了。可是对绝大多数人来说,我们既不训练也不部署,而是直接<strong>使用</strong>别人的大模型。
-          最后一章,我们讲讲怎么把它用好:提示词、RAG、工具调用、Agent、MCP……
+          下一章(也是第五部分的最后一章),我们讲讲怎么把它用好:提示词、RAG、工具调用、Agent、MCP……
         </p>
       </div>
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

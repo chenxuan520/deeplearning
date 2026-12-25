@@ -277,22 +277,10 @@
           </table>
           <p class="calc-table__cap">真正沿时间一步步往后传的是隐藏状态 h；输出头接不接、接在每一步还是最后一步,取决于具体任务。</p>
         </div>
-        <figure class="code-walk reveal">
-          <figcaption class="code-walk__file">src/deeplearning/rnn/mini_rnn_lm.cpp · 输入编码 + 输出层(精简)</figcaption>
-          <pre class="code-walk__code"><code>input_sequence[i][token_id] = 1.0;                 <b class="cw-tag">1</b>
-rnn_.Forward(input_sequence, hidden_sequence);    <b class="cw-tag">2</b>
-
-logits[pos][token_id] = output_bias_[token_id];
-logits[pos][token_id] += output_weight_[token_id][dim] *
-                         hidden_sequence[pos][dim];   <b class="cw-tag">3</b>
-auto probs = Softmax(logits[pos]);                    <b class="cw-tag">4</b></code></pre>
-          <ol class="code-walk__notes">
-            <li>这个最小字符级实现里,每个 token 先被写成 one-hot 向量——也就是当前步的输入 <code>x_t</code>。</li>
-            <li><code>SimpleRNN::Forward</code> 吃完整条输入序列,吐出每一步的隐藏状态 <code>h_1, h_2, ...</code>。</li>
-            <li>输出头把某一步的隐藏状态 <code>h_t</code> 乘上 <code>W_o</code>、加偏置,变成对词表里每个词的打分 <code>o_t</code>。</li>
-            <li>最后过 softmax,就得到“下一个词是谁”的概率分布 <code>ŷ_t</code>。</li>
-          </ol>
-        </figure>
+        <p>
+          对应到代码,就是“token 写成 one-hot 当 <code>x_t</code> → <code>SimpleRNN</code> 吐出每步的 <code>h_t</code> → 输出头乘 <code>W_o</code> 加偏置得到 <code>o_t</code> → softmax 得到 <code>ŷ_t</code>”这四步,
+          精简代码放在下面<a class="xref" href="chapter-14.html#①-先看清整座网络">§3 ① 整座网络</a>那里一起看。
+        </p>
         <p>
           抓住一个最重要的区分就够了: <strong>RNN 主干负责维护“记忆” h</strong>,而<strong>输出头负责把这份记忆翻译成具体任务的答案</strong>。
           做语言模型时,几乎每一步都接输出头去猜下一个词;做句子分类时,常常只拿最后一步的 <var>h</var><sub>T</sub> 去做一次判断。
@@ -375,15 +363,17 @@ auto probs = Softmax(logits[pos]);                    <b class="cw-tag">4</b></c
         <figure class="code-walk reveal">
           <figcaption class="code-walk__file">src/deeplearning/rnn/mini_rnn_lm.cpp · Forward(精简)</figcaption>
           <pre class="code-walk__code"><code>EncodeTokenIds(token_ids, input_sequence);         <b class="cw-tag">1</b>
+// 内部: input_sequence[i][token_id] = 1.0;  即 one-hot
 rnn_.Forward(input_sequence, hidden_sequence);    <b class="cw-tag">2</b>
 
 for (pos : 0..T)
-  logits[pos] = W_o · hidden_sequence[pos] + b_o; <b class="cw-tag">3</b>
-// 之后: Softmax(logits[pos]) 得到 ŷ_t             <b class="cw-tag">4</b></code></pre>
+  logits[pos][token_id] = output_bias_[token_id]
+      + Σ_dim output_weight_[token_id][dim] * hidden_sequence[pos][dim]; <b class="cw-tag">3</b>
+auto probs = Softmax(logits[pos]);                <b class="cw-tag">4</b></code></pre>
           <ol class="code-walk__notes">
-            <li>先把 token id 序列编码成每一步的输入 <code>x_t</code>。这个最小实现里用的是 one-hot。</li>
-            <li>RNN 主干顺着时间推进,得到整条隐藏状态序列 <code>h_1..h_T</code>。</li>
-            <li>输出头把每一步的隐藏状态翻译成词表大小的打分(logits)。</li>
+            <li>先把 token id 序列编码成每一步的输入 <code>x_t</code>。这个最小字符级实现里用的是 one-hot:第 <code>token_id</code> 位写 1,其余为 0。</li>
+            <li><code>SimpleRNN::Forward</code> 吃完整条输入序列,顺着时间推进,吐出整条隐藏状态序列 <code>h_1..h_T</code>。</li>
+            <li>输出头把每一步的隐藏状态 <code>h_t</code> 乘上 <code>W_o</code>、加偏置,翻译成词表大小的打分 <code>o_t</code>(logits)。</li>
             <li>每一步各自过 softmax,就得到“下一个词是谁”的概率分布 <code>ŷ_t</code>。</li>
           </ol>
         </figure>
@@ -561,7 +551,7 @@ rnn_.ApplyGradient(lr);                            <b class="cw-tag">5</b></code
           <li>
             <strong>截断 BPTT (Truncated BPTT)</strong>:句子很长时,既不现实也不稳定把梯度从句末一路传回句首。
             常见做法是只反传<strong>最近 <var>K</var> 步</strong>(例如 20~50),更早的时间步当“起点”截断。
-            这样省显存、减轻消失梯度,代价是<strong>更远的依赖</strong>在这一轮里学不到——LSTM 的门、后来的注意力,都是为补这块短板。
+            这样主要是省算力、省显存,顺带把每次反传的连乘链变短、限制梯度爆炸;但它<strong>治不了</strong>消失梯度,反而直接切断了<strong>超过 <var>K</var> 步的依赖</strong>——那部分梯度这一轮根本传不回来。LSTM 的门、后来的注意力,都是为补这块短板。
           </li>
           <li>
             <strong><a class="xref" href="chapter-09.html#4-防止训练踩空-梯度裁剪">梯度裁剪</a></strong>:RNN 特别容易梯度爆炸。

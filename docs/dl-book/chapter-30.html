@@ -112,12 +112,12 @@
               </tr>
               <tr>
                 <td>重建文本背后的生成规律</td>
-                <td>&lt; 1 bit</td>
+                <td>更低,逐步逼近文本自身的熵下限</td>
                 <td>在内部维持棋盘、因果关系、算术与世界知识</td>
               </tr>
             </tbody>
           </table>
-          <p class="calc-table__cap">最小化交叉熵 = 最小化编码长度。想把每个 token 的平均比特数一压再压,浅层统计很快见底。</p>
+          <p class="calc-table__cap">最小化交叉熵 = 最小化编码长度。想把每个 token 的平均比特数一压再压,浅层统计很快见底。(表中比特数只是帮你建立量级直觉的示意数字、非实测,会随语料、分词器和模型而变;自然语言本身有不可约的熵,再强的模型也压不到 0。)</p>
         </div>
         <p>
           现在把<strong>参数量有限</strong>这个约束放进来。一盘 8×8 黑白棋的合法局面超过 10<sup>28</sup> 种,互联网上的程序、故事和事实组合更是天文数字;
@@ -164,7 +164,7 @@
               <circle cx="596" cy="194" r="5" fill="#8ef0d1" />
               <text x="124" y="218" text-anchor="middle" fill="#8499bd" font-size="11.5">~6 bit / token</text>
               <text x="360" y="218" text-anchor="middle" fill="#8499bd" font-size="11.5">~2.5 bit / token</text>
-              <text x="596" y="218" text-anchor="middle" fill="#8ef0d1" font-size="11.5">&lt; 1 bit / token (高度压缩)</text>
+              <text x="596" y="218" text-anchor="middle" fill="#8ef0d1" font-size="11.5">更低 → 逼近文本熵下限</text>
               <text x="360" y="240" text-anchor="middle" fill="#ffdf95" font-size="12">参数总量固定 → 想继续省比特,只能把世界规律装进权重</text>
             </svg>
           </div>
@@ -218,7 +218,7 @@
         </p>
         <p>
           同样的结构也出现在真实的通用大模型里:Gurnee 与 Tegmark(2024)把从未看过图片的 Llama-2 读完地名和人名后的中间层激活做<a class="xref" href="chapter-01.html#4-矩阵-一次批量线性变换">线性投影</a>,
-          直接投出了经纬度比例清晰的<strong>世界地图</strong>和历史时间轴;Kantamneni 与 Tegmark(2025)检查 Llama-3 与 Gemma-2 做十进制加法时发现,
+          直接投出了经纬度比例清晰的<strong>世界地图</strong>和历史时间轴;Kantamneni 与 Tegmark(2025)检查 GPT-J、Pythia-6.9B 与 Llama 3.1-8B 等中型模型做整数加法时发现,
           它们把数字编码成了一根<strong>高维螺旋线</strong>——沿一条直线记录大小量级,垂直平面上则绕着周期为 <code>2、5、10、100</code> 的圆周波,用旋转与叠加来完成进位与相加。
         </p>
         <p>
@@ -353,9 +353,11 @@
           <span class="label">只要权重是有限的,<var>z</var><sub>c*</sub> − <var>z</var><sub>j</sub> 就不到 +∞,<var>L</var><sub>CE</sub> 就永远大于 0</span>
         </div>
         <p>
-          如果把 weight decay 关掉(<var>λ</var> = 0),交叉熵就会沿着最初的死记硬背方向不停把权重推大,
-          直到 e<sup>−Δ<var>z</var></sup> 跌破浮点数精度下限变成机器零 <code>0.0</code>——这叫 <strong>Softmax Collapse</strong>。
-          一旦撞上这堵数值墙,梯度彻底归零,模型就永远停在死记硬背里,再也不会顿悟。
+          如果把 weight decay 关掉(<var>λ</var> = 0),交叉熵就会沿着最初的死记硬背方向不停把权重和得分差 Δ<var>z</var> 推大。
+          等 Δ<var>z</var> 涨到十几(float32 下),e<sup>−Δ<var>z</var></sup> 离真正下溢成 0 还远得很,但已经小于浮点数在 1 附近的精度:
+          1 + e<sup>−Δ<var>z</var></sup> 会被直接舍入成恰好 1(浮点<strong>吸收误差</strong>),正确类概率算出来恰好是 1,损失和梯度在数值上一起归零——Prieto 等人(2025)把这叫 <strong>Softmax Collapse</strong>。
+          一旦撞上这堵数值墙,训练就卡死在死记硬背里。不过他们也发现,换用数值更稳的 StableMax,或去掉只会单纯放大权重的那部分梯度(⊥Grad),不加 weight decay 同样能顿悟;
+          早在 Power 等人的原始实验里,无正则也偶有顿悟,只是更慢、更不稳定。所以“λ = 0 就不顿悟”是标准 Softmax + 有限浮点精度下的常见现象,而不是铁律。
         </p>
 
         <h4>第二步 · weight decay 像按权重收的税,两套回路账单不同</h4>
@@ -425,7 +427,7 @@
               <span class="frac"><span>d<var>G</var></span><span>d<var>t</var></span></span> = <var>λ</var>( <span class="frac"><span><var>c</var><sub>mem</sub>(<var>D</var>)²</span><span><var>c</var><sub>gen</sub>²</span></span> − 1 ) <var>G</var>
               <span class="label">只要 <var>c</var><sub>mem</sub> &gt; <var>c</var><sub>gen</sub>,<var>G</var> 就会以正比于 <var>λ</var> 的速率悄悄指数增长</span>
             </div>
-            这一行解释了两个实验现象:为什么 <var>λ</var> = 0 时永不顿悟(右侧直接变 0);以及为什么 <var>λ</var> 加倍时,等待顿悟的步数几乎减半。
+            在这个简化模型里,这一行解释了两个实验现象:为什么 <var>λ</var> = 0 时泛化电路失去增长动力、很难顿悟(右侧直接变 0;真实网络里无正则也可能顿悟,只是更慢、更不稳定,见上文 Softmax Collapse);以及为什么 <var>λ</var> 加倍时,等待顿悟的步数几乎减半。
             在漫长的平台期里,<var>G</var> 从极小的种子一路悄悄爬坡,但在它达到和 <var>M</var> 同量级之前,测试集几乎看不出变化。
           </li>
           <li>
@@ -447,7 +449,7 @@
             前面讲<a class="xref" href="chapter-10.html#3-偏差与方差-欠拟合和过拟合的根">偏差与方差</a>时画过经典的 U 形误差曲线。其实 Nakkiran 等人(2019)发现,
             如果把模型宽度继续往右放大,跨过“刚好够硬背所有训练样本与噪声”的<strong>插值阈值</strong>后,测试误差并不会一直变差,而是会掉头二次下降——这叫
             <span class="term">深度双下降(deep double descent)</span>。原因是进入过参数化区间后,零误差解变得极多,<a class="xref" href="chapter-08.html#2-sgd-与-mini-batch-一次用多少数据">SGD</a> 会倾向于挑出其中范数更小、更平滑的解。
-            <strong>双下降是模型宽度轴上的第二次下降,顿悟则是训练时间轴上的第二次下降</strong>——它们共同说明了为什么今天的小模型往往在表面损失趋平后依然做超长训练(over-training)。
+            <strong>双下降是模型宽度轴上的第二次下降,顿悟则是训练时间轴上的第二次下降</strong>。今天的小模型往往在表面损失趋平后依然做超长训练(over-training),也有人从顿悟与双下降的角度去解读;但业界这样做的主要原因其实是推理成本权衡——把小模型训练远超 Chinchilla 最优的 token 数,换来部署时更便宜的推理(Llama 系列就是典型)。
           </p>
         </div>
 
@@ -459,7 +461,7 @@
         <ol>
           <li><strong>观察顿悟</strong>:保持默认 <code>wd = 1.2</code>,点「开始训练」(或「直接跑完」)——绿线(训练)很快到 100%,黄线(测试)随后爬升到 ~99%–100%,紫线(权重 L2)见顶回落;再拖动左侧神经元滑块,能看到隐藏权重长出了清晰的周期波形;</li>
           <li><strong>关掉权重衰减</strong>:把 <code>wd</code> 拖到 <strong>0</strong>,点「重置」重跑——权重 L2 一路攀升,测试准确率停在低位;</li>
-          <li><strong>复现反顿悟(Ungrokking)</strong>:先在 <code>wd = 1.2</code> 下跑完顿悟,再点<strong>「砍题续训(反顿悟)」</strong>——把训练集突然缩减到 40 道题(14%),模型会为了省权重代价主动拆掉刚学会的周期电路,测试准确率跌回 ~20%。</li>
+          <li><strong>复现反顿悟(Ungrokking)</strong>:先在 <code>wd = 1.2</code> 下跑完顿悟,再点<strong>「砍题续训(反顿悟)」</strong>——把训练集突然缩减到 40 道题(14%),模型会为了省权重代价主动拆掉刚学会的周期电路,测试准确率跌回 ~20%。(为了让拆电路在几百步内就看得到,实验台在砍题续训阶段会自动把 <code>wd</code> 提到至少 <code>2.0</code>;滑块设得更大时沿用你的值。)</li>
         </ol>
         <div class="figure reveal">
           <div data-lab="grokking-demo"></div>
@@ -627,7 +629,7 @@
           <span class="callout__title">真实大模型的现实:不像 CPU 全加器,更像“模拟计算机 + 启发式投票”</span>
           <p style="margin-bottom:0">
             上面那种干净利落的进位门和纯傅里叶圆盘,主要出现在专为算术训练的小模型里。
-            在 Llama-3、Gemma-2 等通才大模型中,研究者发现它们算多位数加法(如 <code>368 + 574</code>)时,并不是在跑一套咬死每一比特的二进制全加器,而是<strong>多套粗糙电路并行投票</strong>:
+            在 GPT-J、Pythia、Llama 3 等通才大模型中,研究者发现它们算多位数加法(如 <code>368 + 574</code>)时,并不是在跑一套咬死每一比特的二进制全加器,而是<strong>多套粗糙电路并行投票</strong>:
             一边靠 §1.3 提到的高维螺旋线估算大致量级并用周期 <code>2、5、10、100</code> 的圆周波锁住尾数结构,
             一边调动几百个负责局部规律的启发式神经元(比如检测末位是否进位、判断总和是否落在 900–1000 区间、记住 <code>8+4</code> 尾数为 <code>2</code>),在残差流里叠加抵消误差。
             这也解释了一个常见体感:为什么大模型心算三四位数很稳,但位数拉到十几位又不让它调代码工具时,中间某一位仍可能莫名算错——它骨子里是一台靠波形干涉和特征投票算数的<strong>模拟计算机</strong>。
@@ -709,6 +711,8 @@
           <span class="term">残差流(residual stream)</span>——就像计算机里的线性数据总线。
           Embedding 往总线写入初始信号,每一层的<a class="xref" href="chapter-17.html#8-多头注意力-请几位专家各看一遍">注意力头</a>和 <a class="xref" href="chapter-18.html#3-前馈网络-ffn-逐个词再加工一次">MLP</a> 都像挂在总线上的独立模块,从各自关心的子空间里读数,算完后把结果加回总线,最后由<a class="xref" href="chapter-19.html#4-lm-head-把表示投影成下一字概率">输出头</a>统一读取。
           上面第 3 节的诱导头之所以能跨两层接力,正是因为第 1 层把标签写在了残差流里,第 2 层直接从总线里把这份标签读了出来。
+          需要说明:上面的公式把注意力和 MLP 写成并行块、并省掉了 LayerNorm,是 Pre-LN / 并行块架构下的理想化视角(Pre-LN 的 LayerNorm 只作用在各模块的输入分支上,主干本身只做加法)。
+          本仓库 <code>src/deeplearning/transformer/transformer_block.cpp</code> 实现的是串行 Post-LN:先算 LayerNorm(<var>x</var> + Attn(<var>x</var>)),再算 LayerNorm(<var>h</var> + FFN(<var>h</var>)),LayerNorm 直接作用在残差流上、每层都会把它重新缩放,所以“线性总线”在那里只是近似。
         </p>
 
         <div class="figure reveal">
@@ -785,7 +789,7 @@ y = 3
 while x &lt; 20:
     x = x + y</code></pre>
         <p>
-          程序里的 4 样核心零件——寄存器、内存读写、算术判断、以及任意次数的 <code>while</code> 循环——在 Transformer 里刚好一一对号入座:
+          程序里的 5 样核心零件——寄存器、内存、寻址读取、算术判断、以及任意次数的 <code>while</code> 循环——在 Transformer 里刚好一一对号入座:
         </p>
         <div class="table-wrap reveal">
           <table class="calc-table calc-table--wrap">
@@ -815,7 +819,7 @@ while x &lt; 20:
           但残差流只有几千维,现实世界要表达的概念却有几百万个。
         </p>
         <p>
-          Anthropic(Olah 等人,2022)用极简的 <code>ReLU(WᵀWx + b)</code> 玩具实验发现了模型的压缩技巧——<span class="term">特征叠加(superposition)</span>。
+          Anthropic(Elhage 等人,2022)用极简的 <code>ReLU(WᵀWx + b)</code> 玩具实验发现了模型的压缩技巧——<span class="term">特征叠加(superposition)</span>。
           只要大多数概念是<strong>稀疏出现</strong>的(同一句话里极少同时既聊猫耳朵又写 SQL 语句),网络就不需要 90° 严格正交:
           它把远超维度数量的特征排成彼此夹角接近 90°(比如 89°)的斜向方向,再用 <a class="xref" href="chapter-07.html#relu-简单粗暴却成了默认选择">ReLU</a> 把微弱的投影串扰切掉。
           在 2 维玩具实验里,只要特征足够稀疏,杂乱的权重向量会自发对齐成一颗工整的<strong>正五边形</strong>;在 3 维里则排成正四面体或正八面体。
@@ -1043,7 +1047,7 @@ while x &lt; 20:
           <details class="quiz__item">
             <summary class="quiz__q">问题 2:训练集准确率早就 100% 了,为什么交叉熵的梯度还没有消失?</summary>
             <div class="quiz__a">
-              <p>准确率只看 <code>argmax</code>,正确类别得分比第二名高 0.1 就已经是 100%;但交叉熵 <code>log(1 + Σ exp(z_j - z_c*))</code> 只有在得分差趋向 +∞ 时才严格为 0。只要权重有限,残差梯度就一直存在——没有 weight decay 时它会把权重一路推大到浮点下溢(Softmax Collapse),把模型锁死在死记硬背里。</p>
+              <p>准确率只看 <code>argmax</code>,正确类别得分比第二名高 0.1 就已经是 100%;但交叉熵 <code>log(1 + Σ exp(z_j - z_c*))</code> 只有在得分差趋向 +∞ 时才严格为 0。只要权重有限,残差梯度就一直存在——没有 weight decay 时它会把权重一路推大,直到 1 + e<sup>−Δz</sup> 在浮点里被舍入成恰好 1、梯度归零(Softmax Collapse,属于浮点吸收误差,远早于真正下溢成 0),在标准 Softmax 设置下容易把模型锁死在死记硬背里。</p>
             </div>
           </details>
           <details class="quiz__item">

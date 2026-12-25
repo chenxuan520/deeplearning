@@ -394,11 +394,15 @@ for (token_id …) {
   grad_output_weight[token_id][dim] += grad * encoded[pos][dim];
   grad_encoded[pos][dim] += output_weight_[token_id][dim] * grad;  <b class="cw-tag">2</b>
 }
-output_weight_optimizer_.Apply(output_weight_, …);       <b class="cw-tag">3</b></code></pre>
+decoder_.Backward(grad_encoded, grad_hidden, block_learning_rate);
+// … 用 grad_hidden 累加出 grad_embedding(省略)
+output_weight_optimizer_.Apply(output_weight_, grad_output_weight,
+                               learning_rate);           <b class="cw-tag">3</b>
+// … output_bias_ / embedding 同样 Apply(省略)</code></pre>
           <ol class="code-walk__notes">
             <li>对正确答案那一维减 1,得到 logits 上的梯度。</li>
-            <li>一边更新 LM Head,一边把梯度累加到 <code>grad_encoded</code>,交给 <code>decoder_.Backward</code>。</li>
-            <li>先用优化器更新 LM Head,再反传进 Transformer——输出头是损失的“第一站”,也是梯度回流的“最后一站”。</li>
+            <li>一边累加 LM Head 自己的梯度(先只记账、不更新),一边把梯度累加到 <code>grad_encoded</code>,交给 <code>decoder_.Backward</code>。</li>
+            <li>顺序是<strong>先反传、后更新</strong>:梯度先经 <code>decoder_.Backward</code> 一路反传到 embedding,所有梯度都用更新前的参数算完,最后才用优化器更新 LM Head 和 embedding——输出头是梯度回流的起点,却排在最后才更新。</li>
           </ol>
         </figure>
         <div class="callout callout--tip reveal">
@@ -552,6 +556,18 @@ token_id = sample_from(filtered_probs);                     <b class="cw-tag">4<
             <li>在这一小撮里按概率掷一次骰子,抽出下一个字。既有随机性,又不至于太离谱。</li>
           </ol>
         </figure>
+        <p>
+          三个旋钮的先后顺序有讲究:<strong>先</strong>用温度改形状,<strong>再</strong> top-k 砍到最多 <var>k</var> 个,<strong>最后</strong>在剩下的候选里按<strong>原概率</strong>从高到低累加,
+          累计 ≥ <var>p</var> 就停(至少留 1 个),剩下的重新归一化后才掷骰子。光看文字不好想象,直接拧一拧:
+        </p>
+        <div class="figure reveal">
+          <div data-lab="sampling-decode"></div>
+          <p class="figure__cap">
+            上文“床前明月”,12 个候选字的 logits 是<strong>示意数值</strong>(不是真实模型输出),截断规则与 <code>SampleNextToken</code> 一致。
+            把 temperature 往 0 拖,蓝条几乎全压到“光”上——这就是 temperature → 0 等价 greedy;往 2 拖,长尾字纷纷抬头。
+            调 top-k / top-p 看哪些字变灰被截掉、绿条怎样重新归一化;再点“采样 20 次”,用固定种子掷骰子,看抽到的字和次数是否跟绿条对得上。
+          </p>
+        </div>
 
         <h3>7.1 参数矩阵都没变,为什么回答还会变?</h3>
         <p>
@@ -869,7 +885,7 @@ perplexity = std::exp(average_loss);                     <b class="cw-tag">2</b>
           <details class="quiz__item">
             <summary class="quiz__q">问题 5:KV cache 缓存的到底是什么?为什么缓存的是 K、V,而不是 Q?</summary>
             <div class="quiz__a">
-              <p>缓存的是<strong>每一层、每个头、每个已处理位置</strong>各自的 Key 向量和 Value 向量。因为第 i 个词的 k/v 只由它自己算出、算完就不再变(causal mask 决定后面的词影响不到它),所以历史 K/V 可以存起来复用,每步只为新词算一份。而 Q 是“当前词拿去查历史”的,历史词的 Q 用完即弃、新词不会用到,所以不缓存。效果:把每步“重算整段前文”的 n² 计算降到只算新词的 n,代价是 K/V 要一直驻留显存。</p>
+              <p>缓存的是<strong>每一层、每个头、每个已处理位置</strong>各自的 Key 向量和 Value 向量。因为第 i 个词在某一层的 k/v 由它进入该层时的表示算出:第一层的输入只是它自己的 embedding(加位置编码),深层的输入则已经混进了前文信息,但无论哪层都<strong>不含后面的词</strong>,算完就不再变(causal mask 决定后面的词影响不到它),所以历史 K/V 可以存起来复用,每步只为新词算一份。而 Q 是“当前词拿去查历史”的,历史词的 Q 用完即弃、新词不会用到,所以不缓存。效果:把每步“重算整段前文”的 n² 计算降到只算新词的 n,代价是 K/V 要一直驻留显存。</p>
             </div>
           </details>
           <details class="quiz__item">
@@ -881,7 +897,7 @@ perplexity = std::exp(average_loss);                     <b class="cw-tag">2</b>
         </div>
 
         <p class="muted">
-          你已经亲手把一个完整的语言模型从零拆到底了。最后一章,我们站远一点看:
+          你已经亲手把一个完整的语言模型从零拆到底了。<a class="xref" href="chapter-20.html">下一章</a>,我们站远一点看:
           把这个小模型<strong>放大上千万到上亿倍</strong>会发生什么?预训练、微调、RLHF、涌现……大模型的故事,就从这里开始。
         </p>
       </div>

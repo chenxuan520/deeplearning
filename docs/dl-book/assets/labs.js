@@ -5,6 +5,8 @@
  * 支持的 data-lab: neuron | propagation | attention | multihead | real-attention
  *   | activation-curve | gradient-descent | optimizer-race | corpus-clean
  *   | mnist-demo | tictactoe-demo | sanguo-mini-lm | alphazero-gomoku
+ *   | gradient-flow | regularization-fit | metric-threshold
+ *   | positional-encoding | sampling-decode | gpu-memory-calc
  * 迁移自 docs/attention-guide/script.js, 改为容器作用域 (各组件互不干扰)。
  */
 (function () {
@@ -611,25 +613,74 @@
   }
 
   /* ===================== 3. Attention 实验台 ===================== */
+  // 示意用的三张 3×3 投影矩阵 (行向量左乘: q = x·W_Q, k = x·W_K, v = x·W_V)。
+  // 数值是为了演示手挑的: 投影后 curious / studied / attention 都更集中地看向 robot,
+  // 而不投影 (W = I) 时 5 个原始向量彼此很像, 权重几乎是平均分。
+  var attentionProjections = {
+    WQ: [[2, 0, 2], [-1, -1, 2], [1, 2, -1]],
+    WK: [[2, 1, 2], [2, 2, 0], [1, 0, -1]],
+    WV: [[1, 0, 0.5], [0, 1.5, 0], [0.5, 0, 1]]
+  };
+  var attentionIdentity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  function attProject(x, W) {
+    return W[0].map(function (_, col) {
+      return x.reduce(function (sum, value, row) { return sum + value * W[row][col]; }, 0);
+    });
+  }
+  function attFmtVec(v, digits) {
+    return "[" + v.map(function (n) { var s = n.toFixed(digits); return s === "-0.00" || s === "-0.0" ? s.slice(1) : s; }).join(", ") + "]";
+  }
+  function attFmtMat(W) {
+    return "[" + W.map(function (row) { return "[" + row.join(", ") + "]"; }).join(", ") + "]";
+  }
+  // 纯计算: 返回当前 query 的 q、所有 token 的 q/k/v、打分、权重、加权结果
+  function attCompute(queryIndex, temperature, causal, project) {
+    var WQ = project ? attentionProjections.WQ : attentionIdentity;
+    var WK = project ? attentionProjections.WK : attentionIdentity;
+    var WV = project ? attentionProjections.WV : attentionIdentity;
+    var rows = attentionTokens.map(function (token) {
+      var x = tokenVectors[token];
+      return { token: token, x: x, q: attProject(x, WQ), k: attProject(x, WK), v: attProject(x, WV) };
+    });
+    var q = rows[queryIndex].q;
+    var scores = rows.map(function (row, keyIndex) {
+      if (causal && keyIndex > queryIndex) return -1e9;
+      return dot(q, row.k) / Math.sqrt(q.length);
+    });
+    var weights = softmax(scores.map(function (s) { return s / temperature; }));
+    var result = [0, 0, 0];
+    rows.forEach(function (row, index) {
+      row.v.forEach(function (value, dim) { result[dim] += value * weights[index]; });
+    });
+    return { rows: rows, q: q, scores: scores, weights: weights, result: result };
+  }
+
   var ATT_TPL =
     '<div class="attention-lab">' +
     '  <div class="attention-lab__toolbar">' +
     '    <div class="token-picker" data-token-picker></div>' +
     '    <label>Temperature<input type="range" min="0.4" max="2.0" step="0.1" value="1.0" data-attention="temperature" /><span class="lab__value" data-attention-read="temperature"></span></label>' +
+    '    <label class="checkbox"><input type="checkbox" data-attention="project" checked />用 W<sub>Q</sub>/W<sub>K</sub>/W<sub>V</sub> 投影(取消 = 不投影,W = I)</label>' +
     '    <label class="checkbox"><input type="checkbox" data-attention="causal" />打开 causal mask(只能看自己和前文)</label>' +
     '  </div>' +
     '  <div class="attention-lab__body">' +
     '    <div class="sentence-strip" data-sentence-strip></div>' +
     '    <div class="attention-formula formula-card">' +
     '      <h3>Attention 公式映射</h3>' +
-    '      <p class="formula" data-attention-formula-main>score = Q · K / √d</p>' +
-    '      <p class="formula formula--sub" data-attention-formula-sub>weight = softmax(score), output = Σ(weight × V)</p>' +
-    '      <p class="explain">hover 公式里的关键项,观察下面 token / score / softmax 条 / 加权结果如何联动高亮。</p>' +
+    '      <p class="formula" data-attention-formula-proj></p>' +
+    '      <p class="formula" data-attention-formula-main>score = q · k / √d</p>' +
+    '      <p class="formula formula--sub" data-attention-formula-sub>weight = softmax(score), output = Σ(weight × v)</p>' +
+    '      <p class="explain">hover 公式里的关键项,观察下面 Q/K/V 表 / score / softmax 条 / 加权结果如何联动高亮。</p>' +
+    '    </div>' +
+    '    <div class="attention-panel" style="margin-bottom:1.2rem">' +
+    '      <h3>第 0 步:每个词的 x 乘三张矩阵 → q / k / v</h3>' +
+    '      <p class="explain" data-attention-mats style="font-family:var(--font-mono);font-size:0.86rem;line-height:1.7"></p>' +
+    '      <div class="table-wrap" style="margin:0.6rem 0 0"><table class="calc-table" data-attention-qkv></table></div>' +
     '    </div>' +
     '    <div class="attention-grid">' +
-    '      <div class="attention-panel"><h3>打分矩阵(Score)</h3><div class="matrix" data-score-matrix></div></div>' +
+    '      <div class="attention-panel"><h3>打分(q · k / √d)</h3><div class="matrix" data-score-matrix></div></div>' +
     '      <div class="attention-panel"><h3>归一化后权重(Softmax)</h3><div class="bars" data-softmax-bars></div></div>' +
-    '      <div class="attention-panel"><h3>加权结果(Weighted Sum)</h3><div class="vector-box" data-attention-result></div><p class="explain" data-attention-explain></p></div>' +
+    '      <div class="attention-panel"><h3>加权结果(Σ weight × v)</h3><div class="vector-box" data-attention-result></div><p class="explain" data-attention-explain></p></div>' +
     '    </div>' +
     '  </div>' +
     '</div>';
@@ -638,17 +689,18 @@
     root.innerHTML = ATT_TPL;
     var $ = function (s) { return root.querySelector(s); };
     var $$ = function (s) { return root.querySelectorAll(s); };
-    var state = { queryIndex: 4, temperature: 1, causal: false };
+    var state = { queryIndex: 4, temperature: 1, causal: false, project: true };
 
     var tokenPicker = $("[data-token-picker]"), sentenceStrip = $("[data-sentence-strip]");
     var scoreMatrix = $("[data-score-matrix]"), softmaxBars = $("[data-softmax-bars]");
     var attResult = $("[data-attention-result]"), attExplain = $("[data-attention-explain]");
-    var fMain = $("[data-attention-formula-main]"), fSub = $("[data-attention-formula-sub]");
+    var fProj = $("[data-attention-formula-proj]"), fMain = $("[data-attention-formula-main]"), fSub = $("[data-attention-formula-sub]");
+    var matsBox = $("[data-attention-mats]"), qkvTable = $("[data-attention-qkv]");
 
     function linkA(text, targets) { return '<span class="formula-link" data-att-link-targets="' + targets.join(",") + '">' + text + "</span>"; }
     function clearLinks() {
       $$(".formula-link[data-att-link-targets]").forEach(function (n) { n.classList.remove("is-hovered"); });
-      $$(".token-chip, .matrix__cell, .bars__item, .vector-box").forEach(function (n) { n.classList.remove("is-linked"); });
+      $$(".token-chip, .matrix__cell, .bars__item, .vector-box, [data-att-link]").forEach(function (n) { n.classList.remove("is-linked"); });
     }
     function bindLinks() {
       clearLinks();
@@ -656,12 +708,18 @@
         var apply = function (active) {
           var targets = (node.dataset.attLinkTargets || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
           node.classList.toggle("is-hovered", active);
-          targets.forEach(function (target) { var elx = root.querySelector('[data-att-link="' + target + '"]'); if (elx) elx.classList.toggle("is-linked", active); });
+          targets.forEach(function (target) {
+            root.querySelectorAll('[data-att-link="' + target + '"]').forEach(function (elx) {
+              elx.classList.toggle("is-linked", active);
+              if (elx.tagName === "TD") elx.style.background = active ? "rgba(106, 195, 255, 0.16)" : "";
+            });
+          });
         };
         node.onmouseenter = function () { apply(true); };
         node.onmouseleave = function () { apply(false); };
       });
     }
+    function idxTargets(prefix) { return attentionTokens.map(function (_, i) { return prefix + i; }); }
     function render() {
       tokenPicker.innerHTML = ""; sentenceStrip.innerHTML = ""; scoreMatrix.innerHTML = ""; softmaxBars.innerHTML = "";
       attentionTokens.forEach(function (token, index) {
@@ -675,35 +733,58 @@
         chip.textContent = token; chip.dataset.attLink = "token-" + index;
         sentenceStrip.appendChild(chip);
       });
+      var out = attCompute(state.queryIndex, state.temperature, state.causal, state.project);
       var queryToken = attentionTokens[state.queryIndex];
-      var queryVector = tokenVectors[queryToken];
-      var scores = attentionTokens.map(function (token, keyIndex) {
-        if (state.causal && keyIndex > state.queryIndex) return -1e9;
-        return dot(queryVector, tokenVectors[token]) / Math.sqrt(queryVector.length);
+
+      // 第 0 步: 投影矩阵 + Q/K/V 表
+      matsBox.innerHTML = state.project
+        ? "W<sub>Q</sub> = " + attFmtMat(attentionProjections.WQ) + "<br />W<sub>K</sub> = " + attFmtMat(attentionProjections.WK) + "<br />W<sub>V</sub> = " + attFmtMat(attentionProjections.WV) +
+          '<br /><span style="font-family:var(--font-sans)">(示意数值,3×3;真实模型里这三张表是训练出来的)</span>'
+        : 'W<sub>Q</sub> = W<sub>K</sub> = W<sub>V</sub> = I(单位矩阵)<br /><span style="font-family:var(--font-sans)">不投影:q、k、v 都等于原始向量 x,“问什么 / 挂什么标签 / 交什么内容”被迫是同一个东西。</span>';
+      var html = "<thead><tr><th>token</th><th>x</th><th>q = x·W<sub>Q</sub></th><th>k = x·W<sub>K</sub></th><th>v = x·W<sub>V</sub></th></tr></thead><tbody>";
+      out.rows.forEach(function (row, index) {
+        var masked = out.scores[index] < -1e8;
+        var isQuery = index === state.queryIndex;
+        html += '<tr' + (masked ? ' style="opacity:0.45"' : "") + '><td data-att-link="row-' + index + '">' + row.token + (isQuery ? " ★" : "") + "</td>" +
+          "<td>" + attFmtVec(row.x, 1) + "</td>" +
+          '<td data-att-link="q-' + index + '"' + (isQuery ? ' class="is-hot"' : ' class="is-cold"') + ">" + attFmtVec(row.q, 2) + "</td>" +
+          '<td data-att-link="k-' + index + '">' + attFmtVec(row.k, 2) + "</td>" +
+          '<td data-att-link="v-' + index + '">' + attFmtVec(row.v, 2) + "</td></tr>";
       });
-      var weights = softmax(scores.map(function (s) { return s / state.temperature; }));
-      var resultVector = [0, 0, 0];
+      qkvTable.innerHTML = html + "</tbody>";
+
       attentionTokens.forEach(function (token, index) {
         var scoreCell = document.createElement("div");
         scoreCell.className = "matrix__cell"; scoreCell.dataset.attLink = "score-" + index;
-        scoreCell.innerHTML = "<strong>" + token + "</strong><span>" + (scores[index] < -1e8 ? "masked" : scores[index].toFixed(3)) + "</span>";
+        scoreCell.innerHTML = "<strong>" + token + "</strong><span>" + (out.scores[index] < -1e8 ? "masked" : out.scores[index].toFixed(3)) + "</span>";
         scoreMatrix.appendChild(scoreCell);
         var bar = document.createElement("div");
         bar.className = "bars__item"; bar.dataset.attLink = "weight-" + index;
-        bar.innerHTML = "<strong>" + token + "</strong><div>" + weights[index].toFixed(3) + '</div><div class="bars__track"><div class="bars__fill" style="width:' + weights[index] * 100 + '%"></div></div>';
+        bar.innerHTML = "<strong>" + token + "</strong><div>" + out.weights[index].toFixed(3) + '</div><div class="bars__track"><div class="bars__fill" style="width:' + out.weights[index] * 100 + '%"></div></div>';
         softmaxBars.appendChild(bar);
-        tokenVectors[token].forEach(function (value, dim) { resultVector[dim] += value * weights[index]; });
       });
-      attResult.textContent = "[" + resultVector.map(function (v) { return v.toFixed(3); }).join(", ") + "]";
+      attResult.innerHTML = attFmtVec(out.result, 3) + '<div style="margin-top:0.5rem;font-size:0.82rem;color:var(--text-dim)">q(' + queryToken + ') = ' + attFmtVec(out.q, 2) + "</div>";
       attResult.dataset.attLink = "result";
-      attExplain.textContent = "当前 query 是 “" + queryToken + "”。它先和所有 key 做点积并除以 √d 得到 score,再经过 softmax 变成权重;权重大说明这个 token 对当前 query 更重要。最后对所有 value 做加权求和,得到新的上下文表示。";
-      fMain.innerHTML = linkA("Q", ["token-" + state.queryIndex]) + " · " + linkA("K", attentionTokens.map(function (_, i) { return "token-" + i; })) + " / √d → " + linkA("score", attentionTokens.map(function (_, i) { return "score-" + i; }));
-      fSub.innerHTML = linkA("weight = softmax(score)", attentionTokens.map(function (_, i) { return "weight-" + i; })) + ", " + linkA("output = Σ(weight × V)", attentionTokens.map(function (_, i) { return "weight-" + i; }).concat(attentionTokens.map(function (_, i) { return "token-" + i; })).concat(["result"]));
+
+      var bestIndex = 0;
+      out.weights.forEach(function (w, i) { if (w > out.weights[bestIndex]) bestIndex = i; });
+      attExplain.textContent = "当前 query 是 “" + queryToken + "”" + (state.project ? "(已投影)" : "(不投影,W = I)") +
+        "。它的 q 和每个 k 做点积再除以 √3 得到 score,softmax 后权重最大的是 “" + attentionTokens[bestIndex] + "”(" + out.weights[bestIndex].toFixed(2) + ")。" +
+        (state.project
+          ? "取消上面的投影勾选,对比原始向量直接互点时权重有多平均。"
+          : "原始向量彼此很像,权重几乎平均分;勾回投影,看 W 怎样把“想找什么”和“挂什么标签”拆开。");
+
+      fProj.innerHTML = state.project
+        ? linkA("q = x·W<sub>Q</sub>", ["q-" + state.queryIndex]) + ",  " + linkA("k = x·W<sub>K</sub>", idxTargets("k-")) + ",  " + linkA("v = x·W<sub>V</sub>", idxTargets("v-"))
+        : linkA("W = I:q = k = v = x", idxTargets("row-"));
+      fMain.innerHTML = linkA("q", ["token-" + state.queryIndex, "q-" + state.queryIndex]) + " · " + linkA("k", idxTargets("k-")) + " / √d → " + linkA("score", idxTargets("score-"));
+      fSub.innerHTML = linkA("weight = softmax(score / T)", idxTargets("weight-")) + ", " + linkA("output = Σ(weight × v)", idxTargets("weight-").concat(idxTargets("v-")).concat(["result"]));
       bindLinks();
       $('[data-attention-read="temperature"]').textContent = state.temperature.toFixed(1);
     }
     $('[data-attention="temperature"]').addEventListener("input", function (e) { state.temperature = Number(e.target.value); render(); });
     $('[data-attention="causal"]').addEventListener("change", function (e) { state.causal = e.target.checked; render(); });
+    $('[data-attention="project"]').addEventListener("change", function (e) { state.project = e.target.checked; render(); });
     render();
   }
 
@@ -4332,6 +4413,1534 @@
     render();
   }
 
+  /* ===================== 梯度消失/爆炸实验台(第 9 章) ===================== */
+    var GFLOW_TPL =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <label>层数 L<input type="range" min="2" max="50" step="1" value="10" data-gflow="layers" /><span class="lab__value" data-gflow-read="layers"></span></label>' +
+      '    <label>激活函数' +
+      '      <select data-gflow="act">' +
+      '        <option value="sigmoid">Sigmoid(导数最大 0.25)</option>' +
+      '        <option value="tanh">Tanh(导数最大 1)</option>' +
+      '        <option value="relu">ReLU(一半导数 1、一半 0)</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>权重初始化(每层 128 个神经元)' +
+      '      <select data-gflow="init">' +
+      '        <option value="xavier">Xavier:U(±√(6/(fan_in+fan_out)))</option>' +
+      '        <option value="he">He:U(±√(6/fan_in))</option>' +
+      '        <option value="small">过小:U(−0.01, 0.01)</option>' +
+      '        <option value="uniform">普通均匀:U(−0.5, 0.5)</option>' +
+      '      </select>' +
+      '    </label>' +
+      '    <label>权重尺度微调 ×<input type="range" min="0.25" max="2" step="0.05" value="1" data-gflow="scale" /><span class="lab__value" data-gflow-read="scale"></span></label>' +
+      '    <label class="checkbox"><input type="checkbox" data-gflow="clip" /> 梯度裁剪(按全局范数,阈值 c = 10)</label>' +
+      '    <p class="explain">示意模型:每往回穿过一层,梯度乘一次 <strong>r = 激活导数典型值 × 权重增益</strong>。权重增益 = √(fan_in·Var(w)):Xavier ≈ 1、He ≈ √2。试试 <strong>Sigmoid + Xavier</strong>、<strong>ReLU + He</strong>、<strong>Tanh + He</strong> 三种组合。</p>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <div data-gflow-plot></div>' +
+      '      <p class="formula" data-gflow-formula></p>' +
+      '      <p class="explain" data-gflow-clipinfo></p>' +
+      '      <p class="explain" data-gflow-explain></p>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var GFLOW_WIDTH = 128;
+    var GFLOW_CLIP = 10;
+    var GFLOW_ACT_DERIV = { sigmoid: 0.25, tanh: 1.0, relu: Math.SQRT1_2 };
+    var GFLOW_INIT_GAIN = {
+      xavier: 1.0,
+      he: Math.SQRT2,
+      small: 0.01 * Math.sqrt(GFLOW_WIDTH / 3),
+      uniform: 0.5 * Math.sqrt(GFLOW_WIDTH / 3)
+    };
+
+    // 每层因子 r = 激活导数典型值 × 权重增益 × 微调倍率
+    function gflowFactor(act, init, scale) {
+      return GFLOW_ACT_DERIV[act] * GFLOW_INIT_GAIN[init] * scale;
+    }
+
+    // 返回第 1..L 层的相对梯度(输出端误差 = 1):第 l 层 = r^(L-l+1),第 1 层 = r^L
+    function gflowGrads(r, L) {
+      var g = [];
+      for (var l = 1; l <= L; l++) g.push(Math.pow(r, L - l + 1));
+      return g;
+    }
+
+    // 按全局 L2 范数裁剪:norm > c 时所有层乘同一个 c / norm
+    function gflowClip(grads, c) {
+      var sq = 0;
+      for (var i = 0; i < grads.length; i++) sq += grads[i] * grads[i];
+      var norm = Math.sqrt(sq);
+      var scale = norm > c && norm > 0 ? c / norm : 1;
+      return { norm: norm, scale: scale, clipped: scale < 1, grads: grads.map(function (v) { return v * scale; }) };
+    }
+
+    // 按“第 1 层梯度 / 输出端误差”分档
+    function gflowLevel(g1) {
+      if (g1 < 1e-3) return "vanish";
+      if (g1 < 0.1) return "weak";
+      if (g1 <= 10) return "healthy";
+      if (g1 <= 1e3) return "strong";
+      return "explode";
+    }
+
+    function gflowFmt(x) {
+      if (x === 0) return "0";
+      if (!isFinite(x)) return "∞";
+      var ax = Math.abs(x);
+      if (ax >= 1e-3 && ax < 1e4) return String(Number(x.toPrecision(3)));
+      var e = Math.floor(Math.log(ax) / Math.LN10);
+      var m = x / Math.pow(10, e);
+      if (Math.abs(m) >= 9.95) { m /= 10; e += 1; }
+      return m.toFixed(1).replace(/\.0$/, "") + "e" + (e < 0 ? "−" + (-e) : String(e));
+    }
+
+    function initGradientFlow(root) {
+      root.innerHTML = GFLOW_TPL;
+      var state = { layers: 10, act: "sigmoid", init: "xavier", scale: 1, clip: false };
+      var COLORS = { vanish: "#6ac3ff", weak: "#ffcf72", healthy: "#8ef0d1", strong: "#ffcf72", explode: "#ff8fa3" };
+      var W = 520, H = 280, padL = 50, padR = 12, padT = 16, padB = 46;
+      var LOG_MIN = -16, LOG_MAX = 16;
+      function PY(lg) {
+        var v = Math.max(LOG_MIN, Math.min(LOG_MAX, lg));
+        return padT + (LOG_MAX - v) / (LOG_MAX - LOG_MIN) * (H - padT - padB);
+      }
+      function lg10(v) { return v > 0 ? Math.log(v) / Math.LN10 : LOG_MIN - 1; }
+      function tickLabel(e) { return e === 0 ? "1" : "1e" + (e < 0 ? "−" + (-e) : "+" + e); }
+
+      function render() {
+        var L = state.layers;
+        root.querySelector('[data-gflow-read="layers"]').textContent = String(L);
+        root.querySelector('[data-gflow-read="scale"]').textContent = state.scale.toFixed(2);
+        var deriv = GFLOW_ACT_DERIV[state.act];
+        var gain = GFLOW_INIT_GAIN[state.init];
+        var r = gflowFactor(state.act, state.init, state.scale);
+        var raw = gflowGrads(r, L);
+        var clip = gflowClip(raw, GFLOW_CLIP);
+        var shown = state.clip ? clip.grads : raw;
+        var g1 = raw[0];
+        var level = gflowLevel(g1);
+
+        var plotW = W - padL - padR;
+        var slot = plotW / L;
+        var bw = Math.max(1.5, slot * 0.72);
+        var y0 = PY(0);
+        var svg =
+          '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="每一层梯度大小(对数刻度)" style="width:100%;height:auto;display:block">' +
+          '<rect x="' + padL + '" y="' + PY(1).toFixed(1) + '" width="' + plotW + '" height="' + (PY(-1) - PY(1)).toFixed(1) + '" fill="rgba(142,240,209,0.08)"/>' +
+          '<text x="' + (W - padR - 4) + '" y="' + (PY(1) + 11).toFixed(1) + '" text-anchor="end" fill="#8ef0d1" font-size="10" opacity="0.8">健康带 0.1 ~ 10</text>';
+        for (var e = LOG_MIN; e <= LOG_MAX; e += 4) {
+          svg +=
+            '<line x1="' + padL + '" y1="' + PY(e).toFixed(1) + '" x2="' + (W - padR) + '" y2="' + PY(e).toFixed(1) + '" stroke="#46587a" stroke-width="' + (e === 0 ? 1.4 : 0.6) + '"' + (e === 0 ? "" : ' stroke-dasharray="2 4"') + '/>' +
+            '<text x="' + (padL - 6) + '" y="' + (PY(e) + 4).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="10">' + tickLabel(e) + '</text>';
+        }
+        for (var i = 0; i < L; i++) {
+          var cx = padL + slot * (i + 0.5);
+          var x = (cx - bw / 2).toFixed(1);
+          if (state.clip && clip.clipped) {
+            var yr = PY(lg10(raw[i]));
+            svg += '<rect x="' + x + '" y="' + Math.min(yr, y0).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(0.8, Math.abs(yr - y0)).toFixed(1) + '" fill="none" stroke="#8499bd" stroke-width="0.8" stroke-dasharray="2 2" opacity="0.7"/>';
+          }
+          var lv = lg10(shown[i]);
+          var yv = PY(lv);
+          var color = COLORS[gflowLevel(raw[i])];
+          svg += '<rect x="' + x + '" y="' + Math.min(yv, y0).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(0.8, Math.abs(yv - y0)).toFixed(1) + '" rx="1.5" fill="' + color + '" opacity="0.85"/>';
+          if (lv > LOG_MAX) svg += '<text x="' + cx.toFixed(1) + '" y="' + (padT - 3) + '" text-anchor="middle" fill="#ff8fa3" font-size="9">▲</text>';
+          if (lv < LOG_MIN) svg += '<text x="' + cx.toFixed(1) + '" y="' + (H - padB + 9) + '" text-anchor="middle" fill="#6ac3ff" font-size="9">▼</text>';
+        }
+        var labelIdx = [0, Math.floor((L - 1) / 2), L - 1];
+        labelIdx.forEach(function (idx, k) {
+          if (k === 1 && (idx === 0 || idx === L - 1)) return;
+          svg += '<text x="' + (padL + slot * (idx + 0.5)).toFixed(1) + '" y="' + (H - padB + 20) + '" text-anchor="middle" fill="#8499bd" font-size="10">' + (idx + 1) + '</text>';
+        });
+        svg +=
+          '<text x="' + padL + '" y="' + (H - 6) + '" fill="#8499bd" font-size="10">第 1 层(靠输入)</text>' +
+          '<text x="' + (W - padR) + '" y="' + (H - 6) + '" text-anchor="end" fill="#8499bd" font-size="10">第 L 层(靠输出)</text>' +
+          '<text x="' + (padL + plotW / 2) + '" y="' + (H - 6) + '" text-anchor="middle" fill="#ff8fa3" font-size="10">← 反向传播方向</text>' +
+          '<text x="' + (padL + 4) + '" y="' + (y0 - 4).toFixed(1) + '" fill="#eef4ff" font-size="10" opacity="0.75">输出端误差 = 1</text>' +
+          '</svg>';
+        root.querySelector("[data-gflow-plot]").innerHTML = svg;
+
+        root.querySelector("[data-gflow-formula]").textContent =
+          "r = " + gflowFmt(deriv) + "(激活导数) × " + gflowFmt(gain) + "(权重增益) × " + state.scale.toFixed(2) +
+          " = " + gflowFmt(r) + ";第 1 层梯度 ≈ r^L = " + gflowFmt(r) + "^" + L + " ≈ " + gflowFmt(g1);
+
+        var clipText;
+        if (!state.clip) clipText = "梯度裁剪:关。全局范数 ‖g‖ = " + gflowFmt(clip.norm) + "(打开后超过 c = " + GFLOW_CLIP + " 就整体等比缩小)。";
+        else if (clip.clipped) clipText = "梯度裁剪:‖g‖ = " + gflowFmt(clip.norm) + " > " + GFLOW_CLIP + " → 所有层都乘 " + gflowFmt(clip.scale) + "(虚线框是裁剪前)。";
+        else clipText = "梯度裁剪:‖g‖ = " + gflowFmt(clip.norm) + " ≤ " + GFLOW_CLIP + ",不触发,原样不动。";
+        root.querySelector("[data-gflow-clipinfo]").textContent = clipText;
+
+        var msg;
+        if (level === "vanish") {
+          msg = "诊断:梯度消失。第 1 层拿到的梯度只有输出端的 " + gflowFmt(g1) + ",前面几层几乎学不动。试试 ReLU + He 或 Tanh + Xavier,把 r 拉回 ≈ 1。";
+          if (state.clip) msg += "(裁剪只管“太大”,对消失毫无帮助。)";
+        } else if (level === "weak") {
+          msg = "诊断:偏弱。梯度在慢慢衰减(第 1 层 ≈ " + gflowFmt(g1) + "),层数再加深就会滑向消失。";
+        } else if (level === "healthy") {
+          msg = "诊断:健康。r ≈ " + gflowFmt(r) + ",梯度能稳稳穿过 " + L + " 层——这就是好初始化想维持的状态。";
+        } else if (level === "strong") {
+          msg = "诊断:偏强。梯度在放大(第 1 层 ≈ 输出端的 " + gflowFmt(g1) + " 倍),再加深就会爆炸。";
+        } else {
+          msg = "诊断:梯度爆炸。第 1 层梯度是输出端的 " + gflowFmt(g1) + " 倍,一步就可能把参数推飞成 NaN。";
+        }
+        if ((level === "strong" || level === "explode") && state.clip && clip.clipped) {
+          msg += "裁剪已生效:总长度被压回 " + GFLOW_CLIP + ",不会一步冲飞;但第 1 层与第 L 层之比仍是 r^(L−1),层间失衡没变——裁剪是急救,治本还得调初始化/激活。";
+        } else if (level === "explode") {
+          msg += "打开“梯度裁剪”看看急救效果,或换小一点的初始化。";
+        }
+        root.querySelector("[data-gflow-explain]").textContent = msg;
+      }
+
+      root.querySelectorAll("[data-gflow]").forEach(function (c) {
+        var evt = c.tagName === "SELECT" || c.type === "checkbox" ? "change" : "input";
+        c.addEventListener(evt, function () {
+          var k = c.getAttribute("data-gflow");
+          if (k === "layers") state.layers = parseInt(c.value, 10) || 2;
+          else if (k === "scale") state.scale = parseFloat(c.value) || 1;
+          else if (k === "clip") state.clip = c.checked;
+          else state[k] = c.value;
+          render();
+        });
+      });
+      render();
+    }
+
+  /* ===================== 过拟合与正则化 · 多项式拟合(第 10 章) ===================== */
+  var REGFIT_TPL =
+    '<div class="lab">' +
+    '  <div class="lab__controls">' +
+    '    <p class="explain">真规律是 <strong style="color:#8ef0d1">y = sin(πx)</strong>,训练点在它上面加了噪声(σ = 0.25)。用 <strong>d 阶多项式</strong>去拟合训练点,目标是 <code>MSE + λ·Σw²</code>(常数项相当于 bias,不惩罚)。</p>' +
+    '    <label>多项式阶数 d(模型复杂度)<input type="range" min="1" max="15" step="1" value="12" data-rgf="deg" /><span class="lab__value" data-rgf-read="deg"></span></label>' +
+    '    <label>L2 系数 λ(对数刻度,最左 = 不正则)<input type="range" min="0" max="17" step="1" value="0" data-rgf="lam" /><span class="lab__value" data-rgf-read="lam"></span></label>' +
+    '    <label>训练点数量 N<input type="range" min="6" max="30" step="1" value="12" data-rgf="n" /><span class="lab__value" data-rgf-read="n"></span></label>' +
+    '    <label class="checkbox"><input type="checkbox" data-rgf="showTest" checked /><span style="color:#ff8fa3">○</span> 显示测试点(拟合时“看不见”)</label>' +
+    '    <div class="lab__btns">' +
+    '      <button type="button" class="button button--ghost" data-rgf-preset="under">欠拟合</button>' +
+    '      <button type="button" class="button button--ghost" data-rgf-preset="good">刚刚好</button>' +
+    '      <button type="button" class="button button--ghost" data-rgf-preset="over">过拟合</button>' +
+    '      <button type="button" class="button button--primary" data-rgf-preset="l2">加 L2 救场</button>' +
+    '      <button type="button" class="button button--ghost" data-rgf-preset="data">多给数据</button>' +
+    '      <button type="button" class="button button--ghost" data-rgf-act="reseed">换一批噪声</button>' +
+    '    </div>' +
+    '    <p class="explain" data-rgf-stats></p>' +
+    '  </div>' +
+    '  <div class="lab__viz">' +
+    '    <div class="formula-card">' +
+    '      <div data-rgf-plot></div>' +
+    '      <p class="explain" data-rgf-diag style="margin:0.6rem 0"></p>' +
+    '      <div data-rgf-curve></div>' +
+    '    </div>' +
+    '  </div>' +
+    '</div>';
+
+  var RGF_NOISE = 0.25;
+  var RGF_TEST = 80;
+  var RGF_SEED = 20240611;
+  var rgfClipCounter = 0;
+
+  function rgfMakeRng(seed) {
+    var s = seed >>> 0;
+    return function () {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function rgfGauss(rnd) {
+    var u = Math.max(1e-9, rnd()), v = rnd();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  function rgfTrue(x) { return Math.sin(Math.PI * x); }
+
+  // 固定种子造数据: 训练点按 N 等分 [-1,1] 后在每格里随机抖一下(分层采样, 不会扎堆、两端也有点);
+  // 第 i 个训练点的抖动和噪声只取决于 i, 所以拖动 N 时前面那些点的“运气”不变。测试集用另一条随机流
+  function rgfMakeData(seed, n) {
+    var rnd = rgfMakeRng(seed);
+    var trainX = [], trainY = [], testX = [], testY = [];
+    for (var i = 0; i < n; i++) {
+      var x = -1 + 2 * (i + 0.15 + 0.7 * rnd()) / n;
+      trainX.push(x);
+      trainY.push(rgfTrue(x) + RGF_NOISE * rgfGauss(rnd));
+    }
+    var rnd2 = rgfMakeRng(seed * 7919 + 17);
+    for (var j = 0; j < RGF_TEST; j++) {
+      var tx = -1 + 2 * (j + rnd2()) / RGF_TEST;
+      testX.push(tx);
+      testY.push(rgfTrue(tx) + RGF_NOISE * rgfGauss(rnd2));
+    }
+    return { trainX: trainX, trainY: trainY, testX: testX, testY: testY };
+  }
+
+  function rgfFeatures(x, deg) {
+    var row = [], p = 1;
+    for (var k = 0; k <= deg; k++) {
+      row.push(p);
+      p *= x;
+    }
+    return row;
+  }
+
+  // 岭回归: 最小化 (1/N)·Σ(ŷ−y)² + λ·Σ_{k≥1} w_k²(w_0 是常数项/bias, 不惩罚)
+  // 等价于最小二乘 [Φ; √(Nλ)·I'] w ≈ [y; 0], 用 Householder QR 解(不走 ΦᵀΦ, 条件数不会被平方)
+  function rgfFit(xs, ys, deg, lambda) {
+    var n = deg + 1, N = xs.length;
+    var lam = Math.max(lambda, 1e-10); // 极小的兜底, 保证 N < d+1 时也有唯一解(≈最小范数插值)
+    var s = Math.sqrt(N * lam);
+    var A = [], b = [], i, j, k;
+    for (i = 0; i < N; i++) {
+      A.push(rgfFeatures(xs[i], deg));
+      b.push(ys[i]);
+    }
+    for (k = 1; k < n; k++) {
+      var r = [];
+      for (j = 0; j < n; j++) r.push(j === k ? s : 0);
+      A.push(r);
+      b.push(0);
+    }
+    var m = A.length;
+    for (k = 0; k < n; k++) {
+      var norm = 0;
+      for (i = k; i < m; i++) norm += A[i][k] * A[i][k];
+      norm = Math.sqrt(norm);
+      if (norm < 1e-300) continue;
+      var alpha = A[k][k] > 0 ? -norm : norm;
+      var v = [];
+      for (i = k; i < m; i++) v.push(A[i][k]);
+      v[0] -= alpha;
+      var vv = 0;
+      for (i = 0; i < v.length; i++) vv += v[i] * v[i];
+      if (vv < 1e-300) continue;
+      for (j = k; j < n; j++) {
+        var dot = 0;
+        for (i = 0; i < v.length; i++) dot += v[i] * A[k + i][j];
+        var f = 2 * dot / vv;
+        for (i = 0; i < v.length; i++) A[k + i][j] -= f * v[i];
+      }
+      var db = 0;
+      for (i = 0; i < v.length; i++) db += v[i] * b[k + i];
+      var fb = 2 * db / vv;
+      for (i = 0; i < v.length; i++) b[k + i] -= fb * v[i];
+    }
+    var w = new Array(n);
+    for (i = n - 1; i >= 0; i--) {
+      var acc = b[i];
+      for (j = i + 1; j < n; j++) acc -= A[i][j] * w[j];
+      w[i] = Math.abs(A[i][i]) < 1e-14 ? 0 : acc / A[i][i];
+    }
+    return w;
+  }
+
+  function rgfPredict(w, x) {
+    var y = 0;
+    for (var k = w.length - 1; k >= 0; k--) y = y * x + w[k];
+    return y;
+  }
+
+  function rgfMse(w, xs, ys) {
+    var s = 0;
+    for (var i = 0; i < xs.length; i++) {
+      var e = rgfPredict(w, xs[i]) - ys[i];
+      s += e * e;
+    }
+    return s / xs.length;
+  }
+
+  function rgfWeightSq(w) {
+    var s = 0;
+    for (var k = 1; k < w.length; k++) s += w[k] * w[k];
+    return s;
+  }
+
+  // 滑块位置 → λ: 0 → 0(不正则), 1..17 → 1e-7 .. 1e1, 每格 ×√10
+  function rgfLambdaFromSlider(v) {
+    v = parseInt(v, 10) || 0;
+    return v <= 0 ? 0 : Math.pow(10, -7 + (v - 1) * 0.5);
+  }
+
+  function rgfFormatLambda(l) {
+    if (l === 0) return "0(不正则)";
+    var e = Math.floor(Math.log(l) / Math.LN10 + 1e-9);
+    var mant = l / Math.pow(10, e);
+    return (Math.abs(mant - 1) < 1e-6 ? "1" : mant.toFixed(1)) + "e" + e;
+  }
+
+  // 诊断(经验阈值, 示意用): 噪声底线是 σ² = 0.0625, 再好的模型测试 MSE 也压不到它下面。
+  // 训练、测试误差都明显高于底线 → 连训练集都没学好 = 欠拟合; 训练误差低但测试误差远高于底线 → 过拟合
+  function rgfDiagnose(trainMse, testMse) {
+    var floor = RGF_NOISE * RGF_NOISE;
+    if (trainMse > 1.6 * floor && testMse > 2.4 * floor) return "under";
+    if (testMse > 4.8 * floor) return "over";
+    if (testMse > 2.4 * floor) return "mild";
+    return "good";
+  }
+
+  function rgfEvaluate(data, deg, lambda) {
+    var w = rgfFit(data.trainX, data.trainY, deg, lambda);
+    return { w: w, train: rgfMse(w, data.trainX, data.trainY), test: rgfMse(w, data.testX, data.testY) };
+  }
+
+  function initRegularizationFit(root) {
+    root.innerHTML = REGFIT_TPL;
+    var clipId = "rgf-clip-" + (++rgfClipCounter);
+    var state = { deg: 12, lamPos: 0, n: 12, showTest: true, seed: RGF_SEED };
+    var data = rgfMakeData(state.seed, state.n);
+    var PRESETS = {
+      under: { deg: 1, lamPos: 0, n: 12 },
+      good: { deg: 4, lamPos: 0, n: 12 },
+      over: { deg: 12, lamPos: 0, n: 12 },
+      l2: { deg: 12, lamPos: 9, n: 12 },
+      data: { deg: 12, lamPos: 0, n: 30 }
+    };
+    var W = 520, H = 290, padL = 34, padR = 12, padT = 12, padB = 26;
+    var xMin = -1.05, xMax = 1.05, yMin = -2, yMax = 2;
+    function PX(x) { return padL + (x - xMin) / (xMax - xMin) * (W - padL - padR); }
+    function PY(y) { return padT + (yMax - y) / (yMax - yMin) * (H - padT - padB); }
+    function q(sel) { return root.querySelector(sel); }
+
+    function curvePath(fn) {
+      var d = "", pen = false;
+      for (var i = 0; i <= 240; i++) {
+        var x = -1 + 2 * i / 240;
+        var y = fn(x);
+        if (!isFinite(y) || y > yMax + 3 || y < yMin - 3) { pen = false; continue; }
+        d += (pen ? "L" : "M") + PX(x).toFixed(1) + "," + PY(y).toFixed(1) + " ";
+        pen = true;
+      }
+      return d;
+    }
+
+    function renderMain(res) {
+      var xs = data.trainX, ys = data.trainY;
+      var grid = "", t;
+      for (t = -2; t <= 2; t++) {
+        grid += '<line x1="' + padL + '" y1="' + PY(t).toFixed(1) + '" x2="' + (W - padR) + '" y2="' + PY(t).toFixed(1) + '" stroke="' + (t === 0 ? "#46587a" : "#24324d") + '" stroke-width="1"/>';
+        grid += '<text x="' + (padL - 6) + '" y="' + (PY(t) + 4).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="11">' + t + "</text>";
+      }
+      var xt = [-1, -0.5, 0, 0.5, 1];
+      for (t = 0; t < xt.length; t++) {
+        grid += '<line x1="' + PX(xt[t]).toFixed(1) + '" y1="' + padT + '" x2="' + PX(xt[t]).toFixed(1) + '" y2="' + (H - padB) + '" stroke="' + (xt[t] === 0 ? "#46587a" : "#24324d") + '" stroke-width="1"/>';
+        grid += '<text x="' + PX(xt[t]).toFixed(1) + '" y="' + (H - padB + 16) + '" text-anchor="middle" fill="#8499bd" font-size="11">' + xt[t] + "</text>";
+      }
+      var testDots = "";
+      if (state.showTest) {
+        for (var j = 0; j < data.testX.length; j++) {
+          testDots += '<circle cx="' + PX(data.testX[j]).toFixed(1) + '" cy="' + PY(Math.max(yMin, Math.min(yMax, data.testY[j]))).toFixed(1) + '" r="2.6" fill="none" stroke="#ff8fa3" stroke-width="1.2" opacity="0.75"/>';
+        }
+      }
+      var trainDots = "";
+      for (var i = 0; i < xs.length; i++) {
+        trainDots += '<circle cx="' + PX(xs[i]).toFixed(1) + '" cy="' + PY(Math.max(yMin, Math.min(yMax, ys[i]))).toFixed(1) + '" r="4.2" fill="#6ac3ff" stroke="#08111f" stroke-width="1"/>';
+      }
+      var legend =
+        '<g font-size="11">' +
+        '<line x1="' + (padL + 8) + '" y1="' + (padT + 10) + '" x2="' + (padL + 28) + '" y2="' + (padT + 10) + '" stroke="#8ef0d1" stroke-width="2" stroke-dasharray="5 4"/>' +
+        '<text x="' + (padL + 32) + '" y="' + (padT + 14) + '" fill="#8ef0d1">真函数 sin(πx)</text>' +
+        '<line x1="' + (padL + 8) + '" y1="' + (padT + 26) + '" x2="' + (padL + 28) + '" y2="' + (padT + 26) + '" stroke="#ffcf72" stroke-width="2.5"/>' +
+        '<text x="' + (padL + 32) + '" y="' + (padT + 30) + '" fill="#ffcf72">' + state.deg + ' 阶拟合</text>' +
+        '<circle cx="' + (padL + 138) + '" cy="' + (padT + 10) + '" r="4" fill="#6ac3ff"/>' +
+        '<text x="' + (padL + 146) + '" y="' + (padT + 14) + '" fill="#6ac3ff">训练点 ×' + state.n + "</text>" +
+        '<circle cx="' + (padL + 138) + '" cy="' + (padT + 26) + '" r="3" fill="none" stroke="#ff8fa3" stroke-width="1.2"/>' +
+        '<text x="' + (padL + 146) + '" y="' + (padT + 30) + '" fill="#ff8fa3">测试点 ×' + data.testX.length + "</text>" +
+        "</g>";
+      var svg =
+        '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="多项式拟合:真函数、拟合曲线、训练点与测试点" style="width:100%;height:auto;display:block">' +
+        '<defs><clipPath id="' + clipId + '"><rect x="' + padL + '" y="' + padT + '" width="' + (W - padL - padR) + '" height="' + (H - padT - padB) + '"/></clipPath></defs>' +
+        grid +
+        '<g clip-path="url(#' + clipId + ')">' +
+        testDots +
+        '<path d="' + curvePath(rgfTrue) + '" fill="none" stroke="#8ef0d1" stroke-width="2" stroke-dasharray="6 5" opacity="0.9"/>' +
+        '<path d="' + curvePath(function (x) { return rgfPredict(res.w, x); }) + '" fill="none" stroke="#ffcf72" stroke-width="2.6"/>' +
+        trainDots +
+        "</g>" +
+        legend +
+        "</svg>";
+      q("[data-rgf-plot]").innerHTML = svg;
+    }
+
+    function renderCurve(lambda) {
+      var CW = 520, CH = 170, cl = 46, cr = 12, ct = 22, cb = 28;
+      var lo = Math.log(0.01), hi = Math.log(10);
+      function CX(d) { return cl + (d - 1) / 14 * (CW - cl - cr); }
+      function CY(v) {
+        var lv = Math.log(Math.max(0.01, Math.min(10, v)));
+        return ct + (hi - lv) / (hi - lo) * (CH - ct - cb);
+      }
+      var trPts = [], tePts = [], d;
+      for (d = 1; d <= 15; d++) {
+        var r = rgfEvaluate(data, d, lambda);
+        trPts.push(CX(d).toFixed(1) + "," + CY(r.train).toFixed(1));
+        tePts.push(CX(d).toFixed(1) + "," + CY(r.test).toFixed(1));
+      }
+      var g = "";
+      var ticks = [0.01, 0.1, 1, 10];
+      for (var i = 0; i < ticks.length; i++) {
+        g += '<line x1="' + cl + '" y1="' + CY(ticks[i]).toFixed(1) + '" x2="' + (CW - cr) + '" y2="' + CY(ticks[i]).toFixed(1) + '" stroke="#24324d" stroke-width="1"/>';
+        g += '<text x="' + (cl - 6) + '" y="' + (CY(ticks[i]) + 4).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="10">' + ticks[i] + "</text>";
+      }
+      for (d = 1; d <= 15; d += 2) {
+        g += '<text x="' + CX(d).toFixed(1) + '" y="' + (CH - cb + 14) + '" text-anchor="middle" fill="#8499bd" font-size="10">' + d + "</text>";
+      }
+      var floorY = CY(RGF_NOISE * RGF_NOISE);
+      var svg =
+        '<svg viewBox="0 0 ' + CW + " " + CH + '" role="img" aria-label="训练误差与测试误差随多项式阶数变化" style="width:100%;height:auto;display:block">' +
+        g +
+        '<line x1="' + cl + '" y1="' + floorY.toFixed(1) + '" x2="' + (CW - cr) + '" y2="' + floorY.toFixed(1) + '" stroke="#8ef0d1" stroke-width="1" stroke-dasharray="4 4" opacity="0.7"/>' +
+        '<text x="' + (CW - cr - 4) + '" y="' + (floorY - 4).toFixed(1) + '" text-anchor="end" fill="#8ef0d1" font-size="10">噪声底线 σ² = 0.0625</text>' +
+        '<line x1="' + CX(state.deg).toFixed(1) + '" y1="' + ct + '" x2="' + CX(state.deg).toFixed(1) + '" y2="' + (CH - cb) + '" stroke="#ffcf72" stroke-width="1.4" stroke-dasharray="3 3"/>' +
+        '<polyline points="' + trPts.join(" ") + '" fill="none" stroke="#6ac3ff" stroke-width="2.2"/>' +
+        '<polyline points="' + tePts.join(" ") + '" fill="none" stroke="#ff8fa3" stroke-width="2.2"/>' +
+        '<text x="' + cl + '" y="14" fill="#8499bd" font-size="11">误差 MSE(对数轴;当前 λ、N 下把阶数扫一遍)<tspan fill="#6ac3ff"> 训练</tspan> /<tspan fill="#ff8fa3"> 测试</tspan></text>' +
+        '<text x="' + (CW - cr) + '" y="' + (CH - 4) + '" text-anchor="end" fill="#8499bd" font-size="10">多项式阶数 d →</text>' +
+        "</svg>";
+      q("[data-rgf-curve]").innerHTML = svg;
+    }
+
+    function render() {
+      var lambda = rgfLambdaFromSlider(state.lamPos);
+      q('[data-rgf="deg"]').value = state.deg;
+      q('[data-rgf="lam"]').value = state.lamPos;
+      q('[data-rgf="n"]').value = state.n;
+      q('[data-rgf-read="deg"]').textContent = state.deg + " 阶(" + (state.deg + 1) + " 个参数)";
+      q('[data-rgf-read="lam"]').textContent = rgfFormatLambda(lambda);
+      q('[data-rgf-read="n"]').textContent = state.n + " 个";
+      if (data.trainX.length !== state.n) data = rgfMakeData(state.seed, state.n);
+      var res = rgfEvaluate(data, state.deg, lambda);
+      renderMain(res);
+      renderCurve(lambda);
+      var wsq = rgfWeightSq(res.w);
+      q("[data-rgf-stats]").innerHTML =
+        '训练误差 <strong style="color:#6ac3ff">' + res.train.toFixed(4) + "</strong> · " +
+        '测试误差 <strong style="color:#ff8fa3">' + res.test.toFixed(4) + "</strong><br />" +
+        "裂口(测试 − 训练)<strong>" + (res.test - res.train).toFixed(4) + "</strong> · " +
+        "权重平方和 Σw² <strong>" + (wsq < 1e4 ? wsq.toFixed(2) : wsq.toExponential(1)) + "</strong>";
+      var kind = rgfDiagnose(res.train, res.test);
+      var msg;
+      if (kind === "under") {
+        msg = '<strong style="color:#6ac3ff">诊断:欠拟合(高偏差)</strong>——训练误差和测试误差<strong>都高</strong>,曲线太死板,连训练点的大趋势都没跟上。' +
+          (lambda >= 0.01 ? "λ 太大,把权重压得太扁了,试着把 λ 往左拖。" : "试着提高阶数。");
+      } else if (kind === "over") {
+        msg = '<strong style="color:#ff8fa3">诊断:过拟合(高方差)</strong>——训练误差很低,测试误差却高出一截:曲线在拼命穿过每个带噪声的训练点,点与点之间乱甩。' +
+          (state.n <= state.deg + 1 ? "现在参数(" + (state.deg + 1) + " 个)不比数据点(" + state.n + " 个)少,足以把每个点都穿过去。" : "") +
+          "试试把 λ 往右拖,或多给些训练点。";
+      } else if (kind === "mild") {
+        msg = '<strong style="color:#ffcf72">诊断:有点过拟合</strong>——训练误差已经压到噪声底线以下,测试误差却开始往上走,裂口正在张开。再加一点 λ 或多给几个点,通常就能收回来。';
+      } else {
+        msg = '<strong style="color:#8ef0d1">诊断:刚刚好</strong>——测试误差离噪声底线 0.0625 不远,训练/测试之间只有一道小缝:学到的是 sin 的形状,而不是噪声。';
+      }
+      q("[data-rgf-diag]").innerHTML = msg;
+    }
+
+    q('[data-rgf="deg"]').addEventListener("input", function () {
+      state.deg = parseInt(this.value, 10) || 1; render();
+    });
+    q('[data-rgf="lam"]').addEventListener("input", function () {
+      state.lamPos = parseInt(this.value, 10) || 0; render();
+    });
+    q('[data-rgf="n"]').addEventListener("input", function () {
+      state.n = parseInt(this.value, 10) || 12; render();
+    });
+    q('[data-rgf="showTest"]').addEventListener("change", function () {
+      state.showTest = this.checked; render();
+    });
+    root.querySelectorAll("[data-rgf-preset]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var p = PRESETS[btn.getAttribute("data-rgf-preset")];
+        state.deg = p.deg; state.lamPos = p.lamPos; state.n = p.n;
+        render();
+      });
+    });
+    q('[data-rgf-act="reseed"]').addEventListener("click", function () {
+      state.seed += 1;
+      data = rgfMakeData(state.seed, state.n);
+      render();
+    });
+    render();
+  }
+
+  /* ===================== 评估指标与判定门槛实验台(第 11 章) ===================== */
+    var MTHR_TPL =
+      '<div class="lab">' +
+      '  <div class="lab__controls">' +
+      '    <p class="explain">1000 笔交易,模型给每笔打一个“欺诈概率”分数,<strong>分数 ≥ 门槛就报警</strong>。拖动三个滑块,看混淆矩阵和各项指标怎么变。</p>' +
+      '    <label>正例(欺诈)比例<input type="range" min="1" max="50" step="1" value="1" data-mthr="ratio" /><span class="lab__value" data-mthr-read="ratio"></span></label>' +
+      '    <label>模型区分能力 d(两类分数分得多开)<input type="range" min="0" max="4" step="0.05" value="2.95" data-mthr="sep" /><span class="lab__value" data-mthr-read="sep"></span></label>' +
+      '    <label>判定门槛<input type="range" min="0" max="1" step="0.01" value="0.64" data-mthr="thr" /><span class="lab__value" data-mthr-read="thr"></span></label>' +
+      '    <label class="checkbox"><input type="checkbox" data-mthr="count" /> 曲线按真实样本数缩放</label>' +
+      '    <div class="lab__btns">' +
+      '      <button type="button" class="button button--primary" data-mthr-act="book">正文欺诈例子</button>' +
+      '      <button type="button" class="button button--ghost" data-mthr-act="lazy">全猜正常</button>' +
+      '    </div>' +
+      '    <p class="explain" style="opacity:0.82">示意模型:两类样本的分数各自服从一个钟形分布(在 logit 空间是方差 1 的正态,均值相差 d),四个格子按期望人数四舍五入。</p>' +
+      '  </div>' +
+      '  <div class="lab__viz">' +
+      '    <div class="formula-card">' +
+      '      <div data-mthr-plot></div>' +
+      '      <div data-mthr-matrix></div>' +
+      '      <div data-mthr-metrics></div>' +
+      '      <p class="explain" data-mthr-explain></p>' +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    var MTHR_TOTAL = 1000;
+
+    function mthrErf(x) {
+      var s = x < 0 ? -1 : 1, ax = Math.abs(x), t = 1 / (1 + 0.3275911 * ax);
+      return s * (1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax));
+    }
+    function mthrPhi(z) {
+      if (z === Infinity) return 1;
+      if (z === -Infinity) return 0;
+      return 0.5 * (1 + mthrErf(z / Math.SQRT2));
+    }
+    function mthrLogit(p) {
+      if (p <= 0) return -Infinity;
+      if (p >= 1) return Infinity;
+      return Math.log(p / (1 - p));
+    }
+
+    // 正例分数 = sigmoid(z),z ~ N(+d/2, 1);负例 z ~ N(−d/2, 1)。分数 ≥ 门槛 → 预测为正例
+    function mthrCounts(ratio, sep, thr, total) {
+      var P = Math.round(total * ratio);
+      var Nn = total - P;
+      var a = mthrLogit(thr);
+      var TP = Math.round(P * (1 - mthrPhi(a - sep / 2)));
+      var FP = Math.round(Nn * (1 - mthrPhi(a + sep / 2)));
+      return { P: P, Nn: Nn, TP: TP, FN: P - TP, FP: FP, TN: Nn - FP, total: total };
+    }
+
+    // 定义与第 11 章正文一致:精确率 TP/(TP+FP),召回 TP/(TP+FN),F1 = 2PR/(P+R)
+    function mthrMetrics(c) {
+      var acc = (c.TP + c.TN) / c.total;
+      var prec = c.TP + c.FP > 0 ? c.TP / (c.TP + c.FP) : null;
+      var rec = c.TP + c.FN > 0 ? c.TP / (c.TP + c.FN) : 0;
+      var f1 = prec !== null && prec + rec > 0 ? 2 * prec * rec / (prec + rec) : 0;
+      var baseline = c.Nn / c.total;
+      return { acc: acc, prec: prec, rec: rec, f1: f1, baseline: baseline };
+    }
+
+    // 等方差双正态模型的 ROC AUC = Φ(d/√2),与门槛、正例比例都无关
+    function mthrAuc(sep) {
+      return mthrPhi(sep / Math.SQRT2);
+    }
+
+    function mthrPct(x) { return (x * 100).toFixed(1) + "%"; }
+
+    function initMetricThreshold(root) {
+      root.innerHTML = MTHR_TPL;
+      var BOOK = { ratio: 0.01, sep: 2.95, thr: 0.64 };
+      var state = { ratio: BOOK.ratio, sep: BOOK.sep, thr: BOOK.thr, count: false };
+      var W = 520, H = 220, padL = 14, padR = 14, padT = 22, padB = 30;
+      function PX(s) { return padL + s * (W - padL - padR); }
+
+      function density(s, mean) {
+        var z = mthrLogit(s) - mean;
+        return Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI) / (s * (1 - s));
+      }
+
+      function syncInputs() {
+        root.querySelector('[data-mthr="ratio"]').value = String(Math.round(state.ratio * 100));
+        root.querySelector('[data-mthr="sep"]').value = String(state.sep);
+        root.querySelector('[data-mthr="thr"]').value = String(state.thr);
+      }
+
+      function renderPlot(c) {
+        var n = 200, xs = [], pos = [], neg = [], ymax = 0;
+        var wPos = state.count ? c.P : 1, wNeg = state.count ? c.Nn : 1;
+        for (var i = 0; i <= n; i++) {
+          var s = 0.0025 + 0.995 * i / n;
+          xs.push(s);
+          var dp = density(s, state.sep / 2) * wPos, dn = density(s, -state.sep / 2) * wNeg;
+          pos.push(dp);
+          neg.push(dn);
+          if (dp > ymax) ymax = dp;
+          if (dn > ymax) ymax = dn;
+        }
+        var base = H - padB, top = padT;
+        function PY(v) { return base - v / ymax * (base - top); }
+        function area(ys, fromS, toS) {
+          var d = "", started = false, last = 0;
+          for (var k = 0; k < xs.length; k++) {
+            if (xs[k] < fromS || xs[k] > toS) continue;
+            var X = PX(xs[k]).toFixed(1);
+            if (!started) { d += "M" + X + "," + base + " "; started = true; }
+            d += "L" + X + "," + PY(ys[k]).toFixed(1) + " ";
+            last = X;
+          }
+          return started ? d + "L" + last + "," + base + " Z" : "";
+        }
+        function line(ys) {
+          return ys.map(function (v, k) { return PX(xs[k]).toFixed(1) + "," + PY(v).toFixed(1); }).join(" ");
+        }
+        var tx = PX(state.thr);
+        var lx = Math.max(44, Math.min(W - 44, tx));
+        var svg =
+          '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="两类样本的分数分布与判定门槛" style="width:100%;height:auto;display:block">' +
+          '<path d="' + area(neg, 0, state.thr) + '" fill="rgba(106,195,255,0.10)"/>' +
+          '<path d="' + area(neg, state.thr, 1) + '" fill="rgba(106,195,255,0.38)"/>' +
+          '<path d="' + area(pos, 0, state.thr) + '" fill="rgba(255,143,163,0.10)"/>' +
+          '<path d="' + area(pos, state.thr, 1) + '" fill="rgba(255,143,163,0.42)"/>' +
+          '<polyline points="' + line(neg) + '" fill="none" stroke="#6ac3ff" stroke-width="2"/>' +
+          '<polyline points="' + line(pos) + '" fill="none" stroke="#ff8fa3" stroke-width="2"/>' +
+          '<line x1="' + PX(0) + '" y1="' + base + '" x2="' + PX(1) + '" y2="' + base + '" stroke="#46587a" stroke-width="1"/>' +
+          '<line x1="' + tx.toFixed(1) + '" y1="' + (top - 6) + '" x2="' + tx.toFixed(1) + '" y2="' + base + '" stroke="#ffcf72" stroke-width="2" stroke-dasharray="5 3"/>' +
+          '<text x="' + lx.toFixed(1) + '" y="' + (top - 9) + '" text-anchor="middle" fill="#ffcf72" font-size="11">门槛 ' + state.thr.toFixed(2) + '</text>' +
+          (tx > PX(0) + 60 ? '<text x="' + (tx - 6).toFixed(1) + '" y="' + (top + 12) + '" text-anchor="end" fill="#8499bd" font-size="10">← 判正常</text>' : '') +
+          (tx < PX(1) - 60 ? '<text x="' + (tx + 6).toFixed(1) + '" y="' + (top + 12) + '" fill="#8499bd" font-size="10">报警 →</text>' : '') +
+          '<text x="' + PX(0) + '" y="' + (H - 10) + '" fill="#8499bd" font-size="10">分数 0</text>' +
+          '<text x="' + PX(1) + '" y="' + (H - 10) + '" text-anchor="end" fill="#8499bd" font-size="10">1</text>' +
+          '<text x="' + PX(0.5) + '" y="' + (H - 10) + '" text-anchor="middle" fill="#8499bd" font-size="10">' +
+          '<tspan fill="#6ac3ff">— 正常(' + c.Nn + ' 笔)</tspan>   <tspan fill="#ff8fa3">— 欺诈(' + c.P + ' 笔)</tspan></text>' +
+          '</svg>';
+        root.querySelector("[data-mthr-plot]").innerHTML = svg;
+      }
+
+      function render() {
+        root.querySelector('[data-mthr-read="ratio"]').textContent = Math.round(state.ratio * 100) + "%";
+        root.querySelector('[data-mthr-read="sep"]').textContent = state.sep.toFixed(2);
+        root.querySelector('[data-mthr-read="thr"]').textContent = state.thr.toFixed(2);
+        var c = mthrCounts(state.ratio, state.sep, state.thr, MTHR_TOTAL);
+        var m = mthrMetrics(c);
+        renderPlot(c);
+
+        root.querySelector("[data-mthr-matrix]").innerHTML =
+          '<table class="calc-table calc-table--wrap" style="margin:0.6rem 0">' +
+          '<thead><tr><th></th><th>预测:欺诈</th><th>预测:正常</th></tr></thead>' +
+          '<tbody>' +
+          '<tr><td>实际:欺诈</td><td class="is-hot">TP ' + c.TP + '</td><td class="is-cold">FN ' + c.FN + '</td></tr>' +
+          '<tr><td>实际:正常</td><td class="is-cold">FP ' + c.FP + '</td><td class="is-hot">TN ' + c.TN + '</td></tr>' +
+          '</tbody></table>';
+
+        var precText = m.prec === null ? "0/0 → 未定义" : c.TP + "/(" + c.TP + "+" + c.FP + ") = " + m.prec.toFixed(2);
+        var f1Text = m.prec === null || m.prec + m.rec === 0 ? "0" : "2·P·R/(P+R) = " + m.f1.toFixed(2);
+        root.querySelector("[data-mthr-metrics]").innerHTML =
+          '<table class="calc-table calc-table--wrap" style="margin:0 0 0.6rem">' +
+          '<tbody>' +
+          '<tr><td>准确率</td><td>(' + c.TP + '+' + c.TN + ')/' + c.total + ' = <strong>' + mthrPct(m.acc) + '</strong></td></tr>' +
+          '<tr><td>笨基线(全猜正常)</td><td>' + c.Nn + '/' + c.total + ' = <strong>' + mthrPct(m.baseline) + '</strong></td></tr>' +
+          '<tr><td>精确率 P</td><td>' + precText + '</td></tr>' +
+          '<tr><td>召回率 R</td><td>' + c.TP + '/(' + c.TP + '+' + c.FN + ') = ' + m.rec.toFixed(2) + '</td></tr>' +
+          '<tr><td>F1</td><td>' + f1Text + '</td></tr>' +
+          '<tr><td>ROC AUC</td><td>' + mthrAuc(state.sep).toFixed(3) + '(扫遍所有门槛;不随门槛和正例比例变)</td></tr>' +
+          '</tbody></table>';
+
+        var msg;
+        if (c.TP + c.FP === 0) {
+          msg = "一笔都没报:精确率 0/0 未定义、召回 0、F1 0——准确率却有 " + mthrPct(m.acc) + ",和“全猜正常”的笨基线一模一样。这就是正文那个“99% 准确率的废物模型”。";
+        } else if (m.acc <= m.baseline) {
+          msg = "准确率 " + mthrPct(m.acc) + " 竟然不如笨基线 " + mthrPct(m.baseline) + ",可它抓到了 " + c.P + " 个欺诈里的 " + c.TP + " 个(召回 " + m.rec.toFixed(2) + ")。正例越少,准确率越被“正常样本太多”稀释——只看准确率就会选错。";
+        } else if (state.ratio >= 0.3) {
+          msg = "正例占 " + Math.round(state.ratio * 100) + "%,类别比较均衡,笨基线只有 " + mthrPct(m.baseline) + ",准确率 " + mthrPct(m.acc) + " 才有参考价值。把正例比例拖回 1% 再看准确率怎么“变好看”。";
+        } else {
+          msg = "准确率 " + mthrPct(m.acc) + " 只比笨基线 " + mthrPct(m.baseline) + " 高 " + ((m.acc - m.baseline) * 100).toFixed(1) + " 个百分点,看着差不多;真正拉开差距的是召回 " + m.rec.toFixed(2) + " 和精确率 " + (m.prec === null ? "—" : m.prec.toFixed(2)) + "。门槛往高拖:精确率↑、召回↓;往低拖则相反。";
+        }
+        root.querySelector("[data-mthr-explain]").textContent = msg;
+      }
+
+      root.querySelectorAll("[data-mthr]").forEach(function (el) {
+        var evt = el.type === "checkbox" ? "change" : "input";
+        el.addEventListener(evt, function () {
+          var k = el.getAttribute("data-mthr");
+          if (k === "ratio") state.ratio = (parseInt(el.value, 10) || 1) / 100;
+          else if (k === "sep") state.sep = parseFloat(el.value) || 0;
+          else if (k === "thr") state.thr = parseFloat(el.value);
+          else if (k === "count") state.count = el.checked;
+          render();
+        });
+      });
+      root.querySelectorAll("[data-mthr-act]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var act = b.getAttribute("data-mthr-act");
+          if (act === "book") {
+            state.ratio = BOOK.ratio;
+            state.sep = BOOK.sep;
+            state.thr = BOOK.thr;
+          } else if (act === "lazy") {
+            state.thr = 1;
+          }
+          syncInputs();
+          render();
+        });
+      });
+      render();
+    }
+
+  /* ===================== 位置编码热力图(第 18 章) ===================== */
+  var PE_TPL =
+    '<div class="lab">' +
+    '  <div class="lab__controls">' +
+    '    <label>序列长度 L<input type="range" min="4" max="64" step="1" value="32" data-pe="len" /><span class="lab__value" data-pe-read="len"></span></label>' +
+    '    <label>model_dim d<input type="range" min="4" max="64" step="2" value="16" data-pe="dim" /><span class="lab__value" data-pe-read="dim"></span></label>' +
+    '    <label>位置 A(黄框)<input type="range" min="0" max="31" step="1" value="3" data-pe="a" /><span class="lab__value" data-pe-read="a"></span></label>' +
+    '    <label>位置 B(绿框)<input type="range" min="0" max="31" step="1" value="7" data-pe="b" /><span class="lab__value" data-pe-read="b"></span></label>' +
+    '    <p class="explain" style="opacity:0.82;margin:0">也可以直接<strong>点热力图的某一行</strong>:点击轮流设置 A、B。</p>' +
+    '    <div class="formula-card" style="padding:0.9rem 1rem">' +
+    '      <p class="formula" style="font-size:0.95rem;margin:0" data-pe-stats></p>' +
+    '    </div>' +
+    '  </div>' +
+    '  <div class="lab__viz" style="gap:1rem">' +
+    '    <div class="formula-card">' +
+    '      <h3 style="margin-top:0">PE[pos][i]:行 = 位置,列 = 维度</h3>' +
+    '      <div data-pe-heat></div>' +
+    '      <p class="explain" style="margin-bottom:0;font-size:0.88rem">蓝 = 正、红 = 负,越亮绝对值越大。偶数列 sin、奇数列 cos,同一对 (i, i+1) 共用频率 1/10000<sup>i/d</sup>:左边的列转得快(高频),右边的列几乎不动(低频)。</p>' +
+    '    </div>' +
+    '    <div class="formula-card">' +
+    '      <h3 style="margin-top:0">以 A 为参照:每个位置和 A 的余弦相似度</h3>' +
+    '      <div data-pe-curve></div>' +
+    '      <p class="explain" style="margin-bottom:0" data-pe-explain></p>' +
+    '    </div>' +
+    '  </div>' +
+    '</div>';
+
+  // 与 src/deeplearning/transformer/positional_encoding.cpp 的 Create() 完全一致:
+  // angle = pos / 10000^(i/d), i 取偶数; PE[pos][i] = sin(angle), PE[pos][i+1] = cos(angle)
+  function peCreate(len, dim) {
+    var enc = [];
+    for (var pos = 0; pos < len; pos++) {
+      var row = [];
+      for (var k = 0; k < dim; k++) row.push(0);
+      for (var i = 0; i < dim; i += 2) {
+        var angle = pos / Math.pow(10000, i / dim);
+        row[i] = Math.sin(angle);
+        if (i + 1 < dim) row[i + 1] = Math.cos(angle);
+      }
+      enc.push(row);
+    }
+    return enc;
+  }
+  function peDot(a, b) {
+    var s = 0;
+    for (var i = 0; i < a.length; i++) s += a[i] * b[i];
+    return s;
+  }
+  function peCos(a, b) {
+    return peDot(a, b) / (Math.sqrt(peDot(a, a)) * Math.sqrt(peDot(b, b)));
+  }
+  // 相对位置的线性变换: 对每一对 (sin, cos) 维做一个只依赖偏移 k 的 2×2 旋转,
+  // 就能把 PE(p) 变成 PE(p + k), 和 p 本身无关。
+  function peShift(vec, k, dim) {
+    var out = vec.slice();
+    for (var i = 0; i + 1 < dim; i += 2) {
+      var w = k / Math.pow(10000, i / dim);
+      var c = Math.cos(w), s = Math.sin(w);
+      out[i] = vec[i] * c + vec[i + 1] * s;
+      out[i + 1] = vec[i + 1] * c - vec[i] * s;
+    }
+    return out;
+  }
+
+  function initPositionalEncoding(root) {
+    root.innerHTML = PE_TPL;
+    var state = { len: 32, dim: 16, a: 3, b: 7, nextPick: "a" };
+    var W = 520, H = 280;
+
+    function q(sel) { return root.querySelector(sel); }
+    function heatColor(v) {
+      var alpha = Math.min(1, Math.abs(v));
+      return v >= 0 ? "rgba(106,195,255," + (0.06 + 0.94 * alpha).toFixed(3) + ")" : "rgba(255,143,163," + (0.06 + 0.94 * alpha).toFixed(3) + ")";
+    }
+    function fmtSmall(v) {
+      if (Math.abs(v) < 1e-12) return "≈ 0";
+      return v.toExponential(1);
+    }
+
+    function renderHeat(enc) {
+      var padL = 34, padT = 18, padR = 8, padB = 8;
+      var cw = (W - padL - padR) / state.dim, ch = (H - padT - padB) / state.len;
+      var cells = "";
+      for (var p = 0; p < state.len; p++) {
+        for (var i = 0; i < state.dim; i++) {
+          cells += '<rect x="' + (padL + i * cw).toFixed(2) + '" y="' + (padT + p * ch).toFixed(2) + '" width="' + (cw + 0.3).toFixed(2) + '" height="' + (ch + 0.3).toFixed(2) + '" fill="' + heatColor(enc[p][i]) + '" />';
+        }
+      }
+      var labels = "";
+      var stepY = state.len > 32 ? 8 : (state.len > 16 ? 4 : 2);
+      for (var r = 0; r < state.len; r += stepY) {
+        labels += '<text x="' + (padL - 5) + '" y="' + (padT + (r + 0.5) * ch + 3).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="9">' + r + "</text>";
+      }
+      var stepX = state.dim > 32 ? 8 : (state.dim > 16 ? 4 : 2);
+      for (var c = 0; c < state.dim; c += stepX) {
+        labels += '<text x="' + (padL + (c + 0.5) * cw).toFixed(1) + '" y="' + (padT - 5) + '" text-anchor="middle" fill="#8499bd" font-size="9">' + c + "</text>";
+      }
+      function rowBox(p, color) {
+        return '<rect x="' + (padL - 1) + '" y="' + (padT + p * ch - 1).toFixed(2) + '" width="' + (W - padL - padR + 2) + '" height="' + (ch + 2).toFixed(2) + '" fill="none" stroke="' + color + '" stroke-width="2" />';
+      }
+      var svg =
+        '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="位置编码热力图" style="width:100%;height:auto;display:block;cursor:pointer">' +
+        cells + labels + rowBox(state.a, "#ffcf72") + rowBox(state.b, "#8ef0d1") +
+        '<text x="' + (W - padR) + '" y="10" text-anchor="end" fill="#8499bd" font-size="9">维度 i →</text>' +
+        '<text x="2" y="10" fill="#8499bd" font-size="9">pos ↓</text>' +
+        "</svg>";
+      var host = q("[data-pe-heat]");
+      host.innerHTML = svg;
+      var svgEl = host.querySelector("svg");
+      svgEl.addEventListener("click", function (ev) {
+        var rect = svgEl.getBoundingClientRect();
+        var y = (ev.clientY - rect.top) / rect.height * H;
+        var p = Math.floor((y - padT) / ch);
+        if (p < 0 || p >= state.len) return;
+        state[state.nextPick] = p;
+        state.nextPick = state.nextPick === "a" ? "b" : "a";
+        syncSliders();
+        render();
+      });
+    }
+
+    function renderCurve(enc) {
+      var CW = 520, CH = 200, padL = 36, padR = 10, padT = 12, padB = 26;
+      var n = state.len;
+      function px(j) { return padL + (n === 1 ? 0 : j / (n - 1)) * (CW - padL - padR); }
+      function py(v) { return padT + (1 - v) / 2 * (CH - padT - padB); }
+      var pts = [];
+      for (var j = 0; j < n; j++) pts.push(px(j).toFixed(1) + "," + py(peCos(enc[state.a], enc[j])).toFixed(1));
+      var grid = "";
+      [-1, 0, 1].forEach(function (v) {
+        grid += '<line x1="' + padL + '" y1="' + py(v).toFixed(1) + '" x2="' + (CW - padR) + '" y2="' + py(v).toFixed(1) + '" stroke="#36486b" stroke-width="1"' + (v === 0 ? ' stroke-dasharray="3 3"' : "") + " />";
+        grid += '<text x="' + (padL - 5) + '" y="' + (py(v) + 3).toFixed(1) + '" text-anchor="end" fill="#8499bd" font-size="9">' + v + "</text>";
+      });
+      var stepX = n > 32 ? 8 : (n > 16 ? 4 : 2);
+      for (var t = 0; t < n; t += stepX) {
+        grid += '<text x="' + px(t).toFixed(1) + '" y="' + (CH - 10) + '" text-anchor="middle" fill="#8499bd" font-size="9">' + t + "</text>";
+      }
+      var simB = peCos(enc[state.a], enc[state.b]);
+      var svg =
+        '<svg viewBox="0 0 ' + CW + " " + CH + '" role="img" aria-label="与位置 A 的余弦相似度" style="width:100%;height:auto;display:block">' +
+        grid +
+        '<line x1="' + px(state.a).toFixed(1) + '" y1="' + padT + '" x2="' + px(state.a).toFixed(1) + '" y2="' + (CH - padB) + '" stroke="#ffcf72" stroke-width="1" stroke-dasharray="4 3" />' +
+        '<polyline points="' + pts.join(" ") + '" fill="none" stroke="#6ac3ff" stroke-width="2.2" />' +
+        '<circle cx="' + px(state.a).toFixed(1) + '" cy="' + py(1).toFixed(1) + '" r="5" fill="#ffcf72" />' +
+        '<circle cx="' + px(state.b).toFixed(1) + '" cy="' + py(simB).toFixed(1) + '" r="5" fill="#8ef0d1" />' +
+        '<text x="' + (CW - padR) + '" y="' + (CH - 1) + '" text-anchor="end" fill="#8499bd" font-size="9">位置 j →</text>' +
+        "</svg>";
+      q("[data-pe-curve]").innerHTML = svg;
+    }
+
+    function syncSliders() {
+      var maxPos = state.len - 1;
+      ["a", "b"].forEach(function (key) {
+        var input = q('[data-pe="' + key + '"]');
+        input.max = String(maxPos);
+        if (state[key] > maxPos) state[key] = maxPos;
+        input.value = String(state[key]);
+      });
+    }
+
+    function render() {
+      var enc = peCreate(state.len, state.dim);
+      q('[data-pe-read="len"]').textContent = state.len;
+      q('[data-pe-read="dim"]').textContent = state.dim;
+      q('[data-pe-read="a"]').textContent = state.a;
+      q('[data-pe-read="b"]').textContent = state.b;
+      renderHeat(enc);
+      renderCurve(enc);
+
+      var A = enc[state.a], B = enc[state.b];
+      var k = state.b - state.a;
+      var dotAB = peDot(A, B), cosAB = peCos(A, B);
+      // 同样的距离 k, 换一组起点 (整体平移 d 个位置), 点积应该不变
+      var lo = Math.min(state.a, state.b), hi = Math.max(state.a, state.b);
+      var shifts = [];
+      [1, 5, -1, -3, 10].forEach(function (d) {
+        if (lo + d >= 0 && hi + d < state.len && shifts.length < 2) shifts.push(d);
+      });
+      var shiftHtml = shifts.map(function (d) {
+        var dv = peDot(enc[state.a + d], enc[state.b + d]);
+        return "(" + (state.a + d) + ", " + (state.b + d) + ") → " + dv.toFixed(4);
+      }).join("<br />");
+      // 线性变换: 同一个只依赖 k 的旋转矩阵 M_k, 把 PE(A) 变成 PE(B)
+      var shifted = peShift(A, k, state.dim);
+      var err = 0;
+      for (var s = 0; s < state.dim; s++) err = Math.max(err, Math.abs(shifted[s] - B[s]));
+
+      q("[data-pe-stats]").innerHTML =
+        "A = " + state.a + ",B = " + state.b + ",距离 k = B − A = " + k + "<br />" +
+        '<span style="color:#ffcf72">PE(A)·PE(B) = ' + dotAB.toFixed(4) + "</span><br />" +
+        '<span style="color:#8ef0d1">余弦相似度 = ' + cosAB.toFixed(4) + "</span>" +
+        (shiftHtml ? '<br /><span style="color:var(--text-soft);font-size:0.86rem">整体平移、距离不变的点积:<br />' + shiftHtml + "</span>" : "") +
+        '<br /><span style="color:var(--text-soft);font-size:0.86rem">用只依赖 k 的旋转 M<sub>k</sub> 作用于 PE(A),与 PE(B) 的最大误差 ' + fmtSmall(err) + "</span>";
+
+      q("[data-pe-explain]").innerHTML =
+        "曲线在 A 处最高(= 1),往两边按距离对称地起伏。因为 sin(a)sin(b) + cos(a)cos(b) = cos(a − b),每一对 (sin, cos) 维的点积只取决于<strong>位置差</strong>," +
+        "所以 PE(p)·PE(p+k) 只和 k 有关、和 p 无关(左边“整体平移”的数字和原来完全相同);同理,存在一个只依赖 k 的矩阵 M<sub>k</sub>(每对维度各转一个角度),使 PE(p+k) = M<sub>k</sub>·PE(p)——" +
+        "这就是“相对位置可以由线性变换得到”。把 d 调大,低频维度变多,远处位置的相似度掉得更慢。";
+    }
+
+    q('[data-pe="len"]').addEventListener("input", function () { state.len = parseInt(this.value, 10) || 32; syncSliders(); render(); });
+    q('[data-pe="dim"]').addEventListener("input", function () { state.dim = parseInt(this.value, 10) || 16; render(); });
+    q('[data-pe="a"]').addEventListener("input", function () { state.a = parseInt(this.value, 10) || 0; render(); });
+    q('[data-pe="b"]').addEventListener("input", function () { state.b = parseInt(this.value, 10) || 0; render(); });
+    syncSliders();
+    render();
+  }
+
+  /* ===================== 采样解码 temperature / top-k / top-p(第 19 章) ===================== */
+  var SD_CONTEXT = "床前明月";
+  // 示意 logits(不是真实模型输出), 按从高到低排好
+  var SD_CANDIDATES = [
+    { ch: "光", logit: 5.0 },
+    { ch: "夜", logit: 3.2 },
+    { ch: "下", logit: 2.8 },
+    { ch: "中", logit: 2.5 },
+    { ch: "色", logit: 2.2 },
+    { ch: "照", logit: 1.9 },
+    { ch: "圆", logit: 1.6 },
+    { ch: "亮", logit: 1.4 },
+    { ch: "楼", logit: 1.0 },
+    { ch: "如", logit: 0.6 },
+    { ch: "的", logit: 0.2 },
+    { ch: "啊", logit: -0.5 }
+  ];
+
+  var SD_TPL =
+    '<div class="lab">' +
+    '  <div class="lab__controls">' +
+    '    <label>temperature T<input type="range" min="0.05" max="2" step="0.05" value="1" data-sd="temp" /><span class="lab__value" data-sd-read="temp"></span></label>' +
+    '    <label>top-k(0 = 不限制)<input type="range" min="0" max="12" step="1" value="0" data-sd="topk" /><span class="lab__value" data-sd-read="topk"></span></label>' +
+    '    <label>top-p<input type="range" min="0.05" max="1" step="0.05" value="1" data-sd="topp" /><span class="lab__value" data-sd-read="topp"></span></label>' +
+    '    <div class="lab__btns">' +
+    '      <button type="button" class="button button--primary" data-sd-act="sample">采样 20 次</button>' +
+    '      <button type="button" class="button button--ghost" data-sd-act="reset">重置种子</button>' +
+    '    </div>' +
+    '    <p class="explain" data-sd-status style="margin:0"></p>' +
+    '    <p class="explain" style="opacity:0.82;margin:0">顺序与 <code>SampleNextToken</code> 一致:logits ÷ T → softmax → 按概率排序 → top-k 截断 → 在剩下的里<strong>按原概率</strong>从高到低累加,累计 ≥ p 就停(至少留 1 个)→ 重新归一化 → 掷骰子。</p>' +
+    '  </div>' +
+    '  <div class="lab__viz" style="gap:1rem">' +
+    '    <div class="formula-card">' +
+    '      <h3 style="margin-top:0">上文“' + SD_CONTEXT + '”之后,下一个字的概率(示意 logits)</h3>' +
+    '      <div data-sd-bars></div>' +
+    '      <p class="explain" style="margin-bottom:0;font-size:0.86rem">蓝条 = softmax(logits / T) 的原始概率;绿条 = 截断后重新归一化、真正用来抽签的概率;灰色 = 被 top-k / top-p 截掉的候选。</p>' +
+    '    </div>' +
+    '    <div class="formula-card">' +
+    '      <h3 style="margin-top:0">采样结果(固定种子伪随机)</h3>' +
+    '      <p class="formula" data-sd-samples style="font-family:var(--font-mono);letter-spacing:0.12em;word-break:break-all;margin:0"></p>' +
+    '      <p class="explain" data-sd-explain style="margin-bottom:0"></p>' +
+    '    </div>' +
+    '  </div>' +
+    '</div>';
+
+  function sdSoftmaxT(logits, temperature) {
+    var scaled = logits.map(function (v) { return v / temperature; });
+    var maxValue = Math.max.apply(null, scaled);
+    var exps = scaled.map(function (v) { return Math.exp(v - maxValue); });
+    var sum = exps.reduce(function (a, b) { return a + b; }, 0);
+    return exps.map(function (v) { return v / sum; });
+  }
+  // 与 src/deeplearning/transformer/mini_transformer_lm.cpp 的 SampleNextToken 同一套规则
+  function sdFilter(logits, temperature, topK, topP) {
+    var probs = sdSoftmaxT(logits, temperature);
+    var order = probs.map(function (_, i) { return i; });
+    order.sort(function (l, r) { return probs[r] - probs[l] || l - r; });
+    var keepCount = order.length;
+    if (topK > 0) keepCount = Math.min(keepCount, topK);
+    var cumulative = 0, topPKeep = 0;
+    for (var i = 0; i < keepCount; i++) {
+      cumulative += probs[order[i]];
+      topPKeep++;
+      if (cumulative >= topP) break;
+    }
+    keepCount = Math.max(1, topPKeep);
+    var filtered = probs.map(function () { return 0; });
+    var kept = probs.map(function () { return false; });
+    var filteredSum = 0;
+    for (var j = 0; j < keepCount; j++) {
+      filtered[order[j]] = probs[order[j]];
+      kept[order[j]] = true;
+      filteredSum += probs[order[j]];
+    }
+    filtered = filtered.map(function (v) { return v / filteredSum; });
+    return { probs: probs, order: order, keepCount: keepCount, kept: kept, filtered: filtered };
+  }
+  // 按源码的抽签方式: 从下标 0 开始累加, 第一个满足 rand <= 累计概率 的就是结果
+  function sdPick(filtered, order, randValue) {
+    var sum = 0;
+    for (var i = 0; i < filtered.length; i++) {
+      sum += filtered[i];
+      if (randValue <= sum) return i;
+    }
+    return order[0];
+  }
+
+  function initSamplingDecode(root) {
+    root.innerHTML = SD_TPL;
+    var SEED0 = 20240229;
+    var state = { temp: 1, topK: 0, topP: 1, seed: SEED0, samples: [], round: 0 };
+    var logits = SD_CANDIDATES.map(function (c) { return c.logit; });
+
+    function q(sel) { return root.querySelector(sel); }
+    function rand() {
+      state.seed = (state.seed * 1664525 + 1013904223) >>> 0;
+      return state.seed / 4294967296;
+    }
+    function pct(v) { return (v * 100).toFixed(1) + "%"; }
+
+    function render() {
+      q('[data-sd-read="temp"]').textContent = state.temp.toFixed(2);
+      q('[data-sd-read="topk"]').textContent = state.topK === 0 ? "不限制" : String(state.topK);
+      q('[data-sd-read="topp"]').textContent = state.topP.toFixed(2);
+      var out = sdFilter(logits, state.temp, state.topK, state.topP);
+      var counts = SD_CANDIDATES.map(function () { return 0; });
+      state.samples.forEach(function (idx) { counts[idx]++; });
+
+      var maxP = Math.max.apply(null, out.probs.concat(out.filtered));
+      var cumulative = 0;
+      var html = "";
+      out.order.forEach(function (idx, rank) {
+        cumulative += out.probs[idx];
+        var kept = out.kept[idx];
+        var p = out.probs[idx], f = out.filtered[idx];
+        html +=
+          '<div style="display:grid;grid-template-columns:1.8em minmax(0,1fr) auto;gap:0.55rem;align-items:center;margin:0.28rem 0;' + (kept ? "" : "opacity:0.38;") + '">' +
+          '<strong style="font-size:1.05rem;text-align:center;color:' + (kept ? "var(--text)" : "var(--text-dim)") + '">' + SD_CANDIDATES[idx].ch + "</strong>" +
+          '<div style="position:relative;height:18px;border-radius:999px;background:rgba(255,255,255,0.06);overflow:hidden">' +
+          '<div style="position:absolute;left:0;top:0;height:10px;width:' + (p / maxP * 100).toFixed(2) + '%;background:' + (kept ? "#6ac3ff" : "#8499bd") + ';border-radius:999px"></div>' +
+          (kept ? '<div style="position:absolute;left:0;bottom:0;height:6px;width:' + (f / maxP * 100).toFixed(2) + '%;background:#8ef0d1;border-radius:999px"></div>' : "") +
+          "</div>" +
+          '<span style="font-family:var(--font-mono);font-size:0.8rem;color:var(--text-soft);white-space:nowrap">' +
+          pct(p) + (kept ? ' → <span style="color:#8ef0d1">' + pct(f) + "</span>" : " ✕") +
+          '<span style="color:var(--text-dim)"> · 累计 ' + cumulative.toFixed(2) + "</span>" +
+          (state.samples.length ? ' · <span style="color:#ffcf72">×' + counts[idx] + "</span>" : "") +
+          "</span></div>";
+      });
+      q("[data-sd-bars]").innerHTML = html;
+
+      var status;
+      if (out.keepCount === 1 || out.filtered[out.order[0]] > 0.999) {
+        status = (out.keepCount === 1 ? "现在只剩 1 个候选" : "其余候选的概率都已小到可以忽略,") + "“" + SD_CANDIDATES[out.order[0]].ch + "”≈ 100%:采样退化成 <strong>greedy</strong>(等价于 PredictNextToken 取 argmax),每次都抽到同一个字。";
+      } else {
+        status = "保留 " + out.keepCount + " / " + SD_CANDIDATES.length + " 个候选,它们原本占 " + pct(out.order.slice(0, out.keepCount).reduce(function (s, i) { return s + out.probs[i]; }, 0)) + " 的概率,重新归一化后加起来回到 100%。";
+      }
+      if (state.temp <= 0.15) {
+        status += " T → 0 时 logits 被放大很多倍,softmax 几乎全压给最高分的字——这就是“temperature = 0 ≈ greedy”的由来(本仓库源码要求 T > 0,所以滑块最低 0.05)。";
+      } else if (state.temp >= 1.5) {
+        status += " T 调高后分布被压平,长尾的字也有机会被抽到,更“有创意”也更容易跑偏。";
+      }
+      q("[data-sd-status]").innerHTML = status;
+
+      var samplesBox = q("[data-sd-samples]");
+      if (!state.samples.length) {
+        samplesBox.textContent = "(还没采样)";
+        q("[data-sd-explain]").textContent = "点“采样 20 次”:每次都从绿条那组概率里掷一次骰子。种子固定,刷新页面后同样的操作会得到同样的结果;再点一次则接着往下抽 20 次并累计。";
+      } else {
+        samplesBox.textContent = state.samples.slice(-20).map(function (idx) { return SD_CANDIDATES[idx].ch; }).join("");
+        var distinct = counts.filter(function (c) { return c > 0; }).length;
+        q("[data-sd-explain]").textContent = "上面是第 " + state.round + " 轮的 20 个字;累计 " + state.samples.length + " 次抽签,抽到过 " + distinct + " 种不同的字(每行末尾 ×n 是累计次数)。参数不变时多点几次,频率会越来越接近绿条;一改参数就清空重来。";
+      }
+    }
+
+    function clearSamples() { state.samples = []; state.round = 0; }
+    q('[data-sd="temp"]').addEventListener("input", function () { state.temp = parseFloat(this.value) || 1; clearSamples(); render(); });
+    q('[data-sd="topk"]').addEventListener("input", function () { state.topK = parseInt(this.value, 10) || 0; clearSamples(); render(); });
+    q('[data-sd="topp"]').addEventListener("input", function () { state.topP = parseFloat(this.value) || 1; clearSamples(); render(); });
+    root.querySelectorAll("[data-sd-act]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var act = btn.getAttribute("data-sd-act");
+        if (act === "reset") {
+          state.seed = SEED0;
+          clearSamples();
+        } else {
+          var out = sdFilter(logits, state.temp, state.topK, state.topP);
+          for (var i = 0; i < 20; i++) state.samples.push(sdPick(out.filtered, out.order, rand()));
+          state.round++;
+        }
+        render();
+      });
+    });
+    render();
+  }
+
+  /* ===================== 显存计算器(第 21 章) ===================== */
+  var GMC_SELECT_STYLE = 'style="width:100%;margin-top:0.25rem;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:var(--panel-2,#131d33);color:var(--text);font:inherit"';
+  var GMC_NUM_STYLE = 'style="width:100%;padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--line-strong);background:rgba(255,255,255,0.06);color:var(--text);font:inherit"';
+
+  var GPU_MEM_CALC_TPL =
+    '<div class="lab">' +
+    '  <div class="lab__controls">' +
+    '    <div class="lab__btns" style="margin-top:0;margin-bottom:0.25rem" role="tablist" aria-label="显存计算模式">' +
+    '      <button type="button" class="button button--primary" data-gmc-tab="train">① 训练</button>' +
+    '      <button type="button" class="button button--ghost" data-gmc-tab="infer">② 推理</button>' +
+    '    </div>' +
+    '    <label>预设模型(公开配置)' +
+    '      <select data-gmc="preset" ' + GMC_SELECT_STYLE + '>' +
+    '        <option value="llama2-7b">Llama 2 7B(6.74B · 32 层 · 32 头 · 无 GQA)</option>' +
+    '        <option value="llama3-8b">Llama 3 8B(8.03B · 32 层 · 8 个 KV 头)</option>' +
+    '        <option value="llama3-70b">Llama 3 70B(70.6B · 80 层 · 8 个 KV 头)</option>' +
+    '        <option value="gpt3-175b">GPT-3 175B(96 层 · 96 头 · 无 GQA)</option>' +
+    '        <option value="custom">自定义(改了下面任一数字就变成它)</option>' +
+    '      </select>' +
+    '    </label>' +
+    '    <div style="display:flex;gap:0.6rem">' +
+    '      <label style="flex:1;min-width:0">参数量(B,十亿)<input type="number" min="0.1" max="2000" step="0.1" value="6.74" data-gmc="params" ' + GMC_NUM_STYLE + ' /></label>' +
+    '      <label style="flex:1;min-width:0">层数<input type="number" min="1" max="200" step="1" value="32" data-gmc="layers" ' + GMC_NUM_STYLE + ' /></label>' +
+    '    </div>' +
+    '    <div data-gmc-panel="train" style="display:grid;gap:1rem">' +
+    '      <label>训练方式' +
+    '        <select data-gmc="mode" ' + GMC_SELECT_STYLE + '>' +
+    '          <option value="mixed-adam" selected>混合精度 + Adam/AdamW(2+2+4+8)</option>' +
+    '          <option value="fp32-adam">FP32 全精度 + Adam(4+4+0+8)</option>' +
+    '          <option value="mixed-momentum">混合精度 + SGD 带动量(2+2+4+4)</option>' +
+    '          <option value="mixed-sgd">混合精度 + 纯 SGD(2+2+4+0)</option>' +
+    '          <option value="fp32-sgd">FP32 全精度 + 纯 SGD(4+4+0+0)</option>' +
+    '        </select>' +
+    '      </label>' +
+    '      <div style="display:flex;gap:0.6rem">' +
+    '        <label style="flex:1;min-width:0">hidden 维度<input type="number" min="64" max="65536" step="64" value="4096" data-gmc="hidden" ' + GMC_NUM_STYLE + ' /></label>' +
+    '        <label style="flex:1;min-width:0">序列长度' +
+    '          <select data-gmc="seq" ' + GMC_SELECT_STYLE + '>' +
+    '            <option value="1024">1K</option><option value="2048">2K</option><option value="4096" selected>4K</option>' +
+    '            <option value="8192">8K</option><option value="16384">16K</option><option value="32768">32K</option>' +
+    '          </select>' +
+    '        </label>' +
+    '      </div>' +
+    '      <label>每卡 micro-batch<input type="range" min="1" max="32" step="1" value="1" data-gmc="tbatch" /><span class="lab__value" data-gmc-read="tbatch">1</span></label>' +
+    '      <label class="checkbox"><input type="checkbox" data-gmc="recompute" />开激活重计算(只存每层输入,反向时重算)</label>' +
+    '      <label>ZeRO 切分(数据并行时)' +
+    '        <select data-gmc="zero" ' + GMC_SELECT_STYLE + '>' +
+    '          <option value="0" selected>不切:每卡一份完整副本</option>' +
+    '          <option value="1">ZeRO-1:切优化器状态 + 主权重</option>' +
+    '          <option value="2">ZeRO-2:再切梯度</option>' +
+    '          <option value="3">ZeRO-3 / FSDP:连权重也切</option>' +
+    '        </select>' +
+    '      </label>' +
+    '      <label>数据并行卡数 N<input type="range" min="1" max="64" step="1" value="1" data-gmc="cards" /><span class="lab__value" data-gmc-read="cards">1</span></label>' +
+    '    </div>' +
+    '    <div data-gmc-panel="infer" style="display:none;gap:1rem">' +
+    '      <div style="display:flex;gap:0.6rem">' +
+    '        <label style="flex:1;min-width:0">权重精度' +
+    '          <select data-gmc="wprec" ' + GMC_SELECT_STYLE + '>' +
+    '            <option value="2" selected>FP16/BF16</option><option value="1">INT8</option><option value="0.5">INT4</option>' +
+    '          </select>' +
+    '        </label>' +
+    '        <label style="flex:1;min-width:0">KV cache 精度' +
+    '          <select data-gmc="kvprec" ' + GMC_SELECT_STYLE + '>' +
+    '            <option value="2" selected>FP16/BF16</option><option value="1">FP8/INT8</option>' +
+    '          </select>' +
+    '        </label>' +
+    '      </div>' +
+    '      <div style="display:flex;gap:0.6rem">' +
+    '        <label style="flex:1;min-width:0">注意力头数<input type="number" min="1" max="256" step="1" value="32" data-gmc="qheads" ' + GMC_NUM_STYLE + ' /></label>' +
+    '        <label style="flex:1;min-width:0">KV 头数<input type="number" min="1" max="256" step="1" value="32" data-gmc="kvheads" ' + GMC_NUM_STYLE + ' /></label>' +
+    '        <label style="flex:1;min-width:0">head_dim<input type="number" min="16" max="512" step="16" value="128" data-gmc="headdim" ' + GMC_NUM_STYLE + ' /></label>' +
+    '      </div>' +
+    '      <label>上下文长度(每个请求)<input type="range" min="9" max="17" step="1" value="12" data-gmc="ctxexp" /><span class="lab__value" data-gmc-read="ctxexp">4096</span></label>' +
+    '      <label>并发 batch(同时服务几个请求)<input type="range" min="1" max="64" step="1" value="1" data-gmc="ibatch" /><span class="lab__value" data-gmc-read="ibatch">1</span></label>' +
+    '    </div>' +
+    '  </div>' +
+    '  <div class="lab__viz">' +
+    '    <div class="formula-card">' +
+    '      <h3 style="margin-top:0" data-gmc-title></h3>' +
+    '      <div data-gmc-chart></div>' +
+    '      <p class="explain" data-gmc-formula></p>' +
+    '      <p class="explain" data-gmc-extra></p>' +
+    '      <p class="explain" data-gmc-verdict></p>' +
+    '      <p class="explain" style="opacity:0.8;font-size:0.9rem" data-gmc-note></p>' +
+    '    </div>' +
+    '  </div>' +
+    '</div>';
+
+  /* 预设: 均取自公开 config(hidden = 头数 × head_dim) */
+  var GMC_PRESETS = {
+    "llama2-7b": { params: 6.74, layers: 32, hidden: 4096, qheads: 32, kvheads: 32, headdim: 128, ctx: 4096 },
+    "llama3-8b": { params: 8.03, layers: 32, hidden: 4096, qheads: 32, kvheads: 8, headdim: 128, ctx: 8192 },
+    "llama3-70b": { params: 70.6, layers: 80, hidden: 8192, qheads: 64, kvheads: 8, headdim: 128, ctx: 8192 },
+    "gpt3-175b": { params: 175, layers: 96, hidden: 12288, qheads: 96, kvheads: 96, headdim: 128, ctx: 2048 }
+  };
+
+  /* 每参数字节: 权重 / 梯度 / 32 位主权重 / 优化器状态; act = 激活值每个数的字节 */
+  var GMC_TRAIN_MODES = {
+    "mixed-adam": { name: "混合精度 + Adam", w: 2, g: 2, m: 4, o: 8, act: 2 },
+    "fp32-adam": { name: "FP32 全精度 + Adam", w: 4, g: 4, m: 0, o: 8, act: 4 },
+    "mixed-momentum": { name: "混合精度 + SGD 带动量", w: 2, g: 2, m: 4, o: 4, act: 2 },
+    "mixed-sgd": { name: "混合精度 + 纯 SGD", w: 2, g: 2, m: 4, o: 0, act: 2 },
+    "fp32-sgd": { name: "FP32 全精度 + 纯 SGD", w: 4, g: 4, m: 0, o: 0, act: 4 }
+  };
+
+  /*
+   * 训练显存(单位: 字节)。
+   * cfg: { params(B), mode, layers, hidden, seq, batch, recompute, zero(0-3), cards }
+   * 激活值粗估: 每层 ≈ 序列长度 × batch × hidden × 17 个数(16 位时即 34 字节,
+   * 参考 Megatron 的估算、假设用了 FlashAttention 不存 s×s 注意力矩阵);
+   * 开重计算只存每层输入 ≈ 1 个数。
+   */
+  function gmcTrainBreakdown(cfg) {
+    var mode = GMC_TRAIN_MODES[cfg.mode] || GMC_TRAIN_MODES["mixed-adam"];
+    var P = cfg.params * 1e9;
+    var n = Math.max(1, cfg.cards | 0);
+    var z = cfg.zero | 0;
+    var full = { weights: P * mode.w, grads: P * mode.g, master: P * mode.m, optim: P * mode.o };
+    var card = {
+      weights: full.weights / (z >= 3 ? n : 1),
+      grads: full.grads / (z >= 2 ? n : 1),
+      master: full.master / (z >= 1 ? n : 1),
+      optim: full.optim / (z >= 1 ? n : 1)
+    };
+    var perLayerNums = cfg.recompute ? 1 : 17;
+    var act = cfg.layers * cfg.seq * cfg.batch * cfg.hidden * perLayerNums * mode.act;
+    var stateFull = full.weights + full.grads + full.master + full.optim;
+    var stateCard = card.weights + card.grads + card.master + card.optim;
+    return {
+      mode: mode,
+      bytesPerParam: mode.w + mode.g + mode.m + mode.o,
+      full: full,
+      card: card,
+      act: act,
+      stateFull: stateFull,
+      stateCard: stateCard,
+      totalCard: stateCard + act
+    };
+  }
+
+  /*
+   * 推理显存(单位: 字节)。
+   * KV cache = 2(K 和 V) × 层数 × KV 头数 × head_dim × 长度 × batch × 字节
+   */
+  function gmcInferBreakdown(cfg) {
+    var weights = cfg.params * 1e9 * cfg.wbytes;
+    var kvPerToken = 2 * cfg.layers * cfg.kvheads * cfg.headdim * cfg.kvbytes;
+    var kv = kvPerToken * cfg.ctx * cfg.batch;
+    var kvNoGqa = 2 * cfg.layers * cfg.qheads * cfg.headdim * cfg.kvbytes * cfg.ctx * cfg.batch;
+    var total = weights + kv;
+    return {
+      weights: weights,
+      kvPerToken: kvPerToken,
+      kv: kv,
+      kvNoGqa: kvNoGqa,
+      total: total,
+      cards24: Math.ceil(total / 24e9),
+      cards80: Math.ceil(total / 80e9)
+    };
+  }
+
+  /* 1 GB 按 10^9 字节算(和显卡标称容量同口径的粗算) */
+  function gmcFmt(bytes) {
+    var gb = bytes / 1e9;
+    if (gb >= 1000) return (gb / 1000).toFixed(2) + " TB";
+    if (gb >= 100) return gb.toFixed(0) + " GB";
+    if (gb >= 10) return gb.toFixed(1) + " GB";
+    if (gb >= 1) return gb.toFixed(2) + " GB";
+    if (bytes >= 1e6) return (bytes / 1e6).toFixed(0) + " MB";
+    return (bytes / 1e3).toFixed(0) + " KB";
+  }
+
+  function gmcNum(v) {
+    return String(Math.round(v * 100) / 100);
+  }
+
+  /* 横向堆叠条形图 + 24 GB / 80 GB 容量线 */
+  function gmcBarsSvg(rows, legend) {
+    var W = 420, L = 8, R = 72, top = 40, rowH = 56, barH = 24;
+    var H = top + rows.length * rowH + 26;
+    var bw = W - L - R;
+    var maxV = 80e9;
+    rows.forEach(function (r) { if (r.total > maxV) maxV = r.total; });
+    maxV *= 1.06;
+    function X(v) { return L + v / maxV * bw; }
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;height:auto;display:block" role="img" aria-label="显存堆叠条形图">';
+    rows.forEach(function (r, i) {
+      var y0 = top + i * rowH;
+      s += '<text x="' + L + '" y="' + (y0 + 10) + '" fill="#eef4ff" font-size="12">' + r.label + "</text>";
+      s += '<rect x="' + L + '" y="' + (y0 + 16) + '" width="' + bw + '" height="' + barH + '" rx="5" fill="rgba(255,255,255,0.05)" />';
+      var acc = 0;
+      r.segs.forEach(function (seg) {
+        if (seg.v <= 0) return;
+        var x1 = X(acc), x2 = X(acc + seg.v);
+        var w = Math.max(0.8, x2 - x1);
+        s += '<rect x="' + x1.toFixed(1) + '" y="' + (y0 + 16) + '" width="' + w.toFixed(1) + '" height="' + barH + '" fill="' + seg.color + '"' + (r.ghost ? ' fill-opacity="0.35"' : "") + ' stroke="#0b1222" stroke-width="1" />';
+        if (w > 52 && !r.ghost) {
+          s += '<text x="' + ((x1 + x2) / 2).toFixed(1) + '" y="' + (y0 + 32) + '" text-anchor="middle" fill="#04111c" font-size="11" font-weight="700">' + gmcFmt(seg.v) + "</text>";
+        }
+        acc += seg.v;
+      });
+      s += '<text x="' + (X(r.total) + 6).toFixed(1) + '" y="' + (y0 + 32) + '" fill="#eef4ff" font-size="12" font-weight="700">' + gmcFmt(r.total) + "</text>";
+    });
+    [{ v: 24e9, t: "24 GB 卡", c: "#ffcf72", y: 14 }, { v: 80e9, t: "80 GB 卡", c: "#ff8fa3", y: 28 }].forEach(function (cap) {
+      var x = X(cap.v);
+      var anchor = x + 60 > W ? "end" : "start";
+      var tx = anchor === "end" ? x - 4 : x + 4;
+      s += '<line x1="' + x.toFixed(1) + '" y1="' + (cap.y + 4) + '" x2="' + x.toFixed(1) + '" y2="' + (top + rows.length * rowH - 10) + '" stroke="' + cap.c + '" stroke-width="1.5" stroke-dasharray="5 4" />';
+      s += '<text x="' + tx.toFixed(1) + '" y="' + cap.y + '" text-anchor="' + anchor + '" fill="' + cap.c + '" font-size="11">' + cap.t + "</text>";
+    });
+    var lx = L, ly = H - 8;
+    legend.forEach(function (it) {
+      s += '<rect x="' + lx + '" y="' + (ly - 9) + '" width="10" height="10" rx="2" fill="' + it.color + '" />';
+      s += '<text x="' + (lx + 14) + '" y="' + ly + '" fill="#8499bd" font-size="11">' + it.name + "</text>";
+      lx += 14 + it.name.length * 11 + 14;
+    });
+    s += "</svg>";
+    return s;
+  }
+
+  function initGpuMemCalc(root) {
+    root.innerHTML = GPU_MEM_CALC_TPL;
+    var C = { w: "#6ac3ff", g: "#8ef0d1", m: "#ffcf72", o: "#ff8fa3", a: "#8b7bff", kv: "#8ef0d1" };
+    var state = { tab: "train" };
+
+    function el(name) { return root.querySelector('[data-gmc="' + name + '"]'); }
+    function num(name, def) {
+      var v = parseFloat(el(name).value);
+      return isFinite(v) && v > 0 ? v : def;
+    }
+    function intv(name, def) {
+      return Math.max(1, Math.round(num(name, def)));
+    }
+    function setText(sel, html) { root.querySelector(sel).innerHTML = html; }
+
+    function applyPreset(key) {
+      var p = GMC_PRESETS[key];
+      if (!p) return;
+      el("params").value = p.params;
+      el("layers").value = p.layers;
+      el("hidden").value = p.hidden;
+      el("qheads").value = p.qheads;
+      el("kvheads").value = p.kvheads;
+      el("headdim").value = p.headdim;
+      el("ctxexp").value = Math.round(Math.log(p.ctx) / Math.LN2);
+      el("seq").value = String(Math.min(p.ctx, 32768));
+    }
+
+    function renderTrain() {
+      var cfg = {
+        params: num("params", 6.74),
+        mode: el("mode").value,
+        layers: intv("layers", 32),
+        hidden: intv("hidden", 4096),
+        seq: parseInt(el("seq").value, 10) || 4096,
+        batch: parseInt(el("tbatch").value, 10) || 1,
+        recompute: el("recompute").checked,
+        zero: parseInt(el("zero").value, 10) || 0,
+        cards: parseInt(el("cards").value, 10) || 1
+      };
+      setText('[data-gmc-read="tbatch"]', cfg.batch);
+      setText('[data-gmc-read="cards"]', cfg.cards);
+      var r = gmcTrainBreakdown(cfg);
+      var md = r.mode;
+      var sharded = cfg.cards > 1 && cfg.zero > 0;
+      var rows = [{
+        label: "一张卡装下全部(不切分)",
+        total: r.stateFull + r.act,
+        segs: [
+          { v: r.full.weights, color: C.w }, { v: r.full.grads, color: C.g },
+          { v: r.full.master, color: C.m }, { v: r.full.optim, color: C.o }, { v: r.act, color: C.a }
+        ]
+      }];
+      if (sharded) {
+        rows.push({
+          label: "ZeRO-" + cfg.zero + " 切到 " + cfg.cards + " 卡后:每张卡",
+          total: r.totalCard,
+          segs: [
+            { v: r.card.weights, color: C.w }, { v: r.card.grads, color: C.g },
+            { v: r.card.master, color: C.m }, { v: r.card.optim, color: C.o }, { v: r.act, color: C.a }
+          ]
+        });
+      }
+      setText("[data-gmc-title]", "训练:" + md.name + ",每参数 " + r.bytesPerParam + " 字节");
+      setText("[data-gmc-chart]", gmcBarsSvg(rows, [
+        { name: "权重", color: C.w }, { name: "梯度", color: C.g }, { name: "主权重", color: C.m },
+        { name: "优化器状态", color: C.o }, { name: "激活(粗估)", color: C.a }
+      ]));
+      setText("[data-gmc-formula]",
+        "模型状态 = 参数量 × 每参数字节 = " + gmcNum(cfg.params) + "B × (权重 " + md.w + " + 梯度 " + md.g +
+        " + 主权重 " + md.m + " + 优化器状态 " + md.o + ") = " + gmcNum(cfg.params) + "B × <strong>" + r.bytesPerParam +
+        " 字节</strong> = <strong>" + gmcFmt(r.stateFull) + "</strong>。" +
+        (cfg.mode === "mixed-adam" ? "对比 FP32 + Adam 同样是 16 字节:混合精度并不让这部分减半。" : ""));
+      setText("[data-gmc-extra]",
+        "激活值<strong>粗估</strong> ≈ 层数 " + cfg.layers + " × 序列 " + cfg.seq + " × batch " + cfg.batch + " × hidden " + cfg.hidden +
+        " × " + (cfg.recompute ? "1" : "17") + " 个数 × " + md.act + " 字节 = <strong>" + gmcFmt(r.act) + "</strong>" +
+        (cfg.recompute ? "(开了重计算,只存每层输入)" : "(假设用了 FlashAttention、不重计算)") +
+        "。它和 batch、序列长度、层数、是否重计算强相关,只当量级参考。");
+      var verdict;
+      if (cfg.cards > 1 && cfg.zero === 0) {
+        verdict = "数据并行 " + cfg.cards + " 卡但不切分:每张卡仍各存一份完整模型状态,显存一点没省(省的是时间)。";
+      } else if (sharded) {
+        verdict = "ZeRO-" + cfg.zero + " 把" + (cfg.zero >= 3 ? "权重、梯度、" : cfg.zero >= 2 ? "梯度、" : "") +
+          (md.m > 0 ? "主权重和" : "") + "优化器状态平均切给 " + cfg.cards + " 张卡:每卡模型状态 " + gmcFmt(r.stateCard) +
+          ",加上自己那份激活共 <strong>" + gmcFmt(r.totalCard) + "</strong>(激活不会因 ZeRO 变少)。";
+      } else {
+        verdict = "单卡合计 <strong>" + gmcFmt(r.totalCard) + "</strong>。";
+      }
+      var fit24 = r.totalCard <= 24e9, fit80 = r.totalCard <= 80e9;
+      verdict += fit24 ? " 一张 24 GB 卡就装得下。" : fit80 ? " 24 GB 卡装不下,80 GB 卡可以。" : " 连 80 GB 卡都装不下。";
+      if (!fit80) {
+        verdict += "光模型状态就要 " + gmcFmt(r.stateFull) + ",即使用 ZeRO-3 完全平均切开,也至少要 <strong>" +
+          Math.ceil(r.stateFull / 80e9) + " 张 80 GB 卡</strong>(还没算激活)。";
+      }
+      setText("[data-gmc-verdict]", verdict);
+      setText("[data-gmc-note]", "示意粗算:1 GB 按 10<sup>9</sup> 字节;未计入 CUDA 上下文、通信缓冲、显存碎片等开销,实际要再留余量。");
+    }
+
+    function renderInfer() {
+      var ctx = Math.pow(2, parseInt(el("ctxexp").value, 10) || 12);
+      var cfg = {
+        params: num("params", 6.74),
+        wbytes: parseFloat(el("wprec").value) || 2,
+        kvbytes: parseFloat(el("kvprec").value) || 2,
+        layers: intv("layers", 32),
+        qheads: intv("qheads", 32),
+        kvheads: intv("kvheads", 32),
+        headdim: intv("headdim", 128),
+        ctx: ctx,
+        batch: parseInt(el("ibatch").value, 10) || 1
+      };
+      setText('[data-gmc-read="ctxexp"]', ctx + (ctx >= 1024 ? "(" + (ctx / 1024) + "K)" : ""));
+      setText('[data-gmc-read="ibatch"]', cfg.batch);
+      var r = gmcInferBreakdown(cfg);
+      var wName = cfg.wbytes === 2 ? "FP16" : cfg.wbytes === 1 ? "INT8" : "INT4";
+      var rows = [{ label: "当前配置", total: r.total, segs: [{ v: r.weights, color: C.w }, { v: r.kv, color: C.kv }] }];
+      var gqa = cfg.kvheads < cfg.qheads;
+      if (gqa) {
+        rows.push({ label: "对照:不用 GQA(KV 头数 = 注意力头数 " + cfg.qheads + ")", total: r.weights + r.kvNoGqa, ghost: true,
+          segs: [{ v: r.weights, color: C.w }, { v: r.kvNoGqa, color: C.kv }] });
+      }
+      setText("[data-gmc-title]", "推理:" + wName + " 权重 + KV cache");
+      setText("[data-gmc-chart]", gmcBarsSvg(rows, [{ name: "权重", color: C.w }, { name: "KV cache", color: C.kv }]));
+      setText("[data-gmc-formula]",
+        "权重 = " + gmcNum(cfg.params) + "B × " + cfg.wbytes + " 字节 = <strong>" + gmcFmt(r.weights) + "</strong>;" +
+        "KV cache = 2(K 和 V)× 层数 " + cfg.layers + " × KV 头数 " + cfg.kvheads + " × head_dim " + cfg.headdim +
+        " × 长度 " + cfg.ctx + " × batch " + cfg.batch + " × " + cfg.kvbytes + " 字节 = <strong>" + gmcFmt(r.kv) + "</strong>" +
+        "(每个 token 约 " + gmcFmt(r.kvPerToken) + ")。");
+      setText("[data-gmc-extra]", gqa
+        ? "这里用了 GQA:" + cfg.qheads + " 个注意力头共享 " + cfg.kvheads + " 组 K/V。要是每个头各存一份,KV cache 会是 " +
+          gmcFmt(r.kvNoGqa) + ",是现在的 " + gmcNum(cfg.qheads / cfg.kvheads) + " 倍。"
+        : "KV 头数 = 注意力头数(没用 GQA),每个头都各存一份 K/V。把 KV 头数改小(如 8)看看 KV cache 怎么缩。");
+      setText("[data-gmc-verdict]",
+        "合计 <strong>" + gmcFmt(r.total) + "</strong>:按标称容量粗算,需要 <strong>" + r.cards24 + " 张 24 GB 卡</strong>,或 <strong>" +
+        r.cards80 + " 张 80 GB 卡</strong>。" +
+        (r.kv > r.weights ? " 注意:KV cache 已经比权重本身还大了——长上下文、高并发吃的主要是它。" : ""));
+      setText("[data-gmc-note]", "示意粗算:1 GB 按 10<sup>9</sup> 字节;未计入激活、CUDA 上下文、框架预留和多卡切分的额外开销,实际通常要再留 10–20% 余量。");
+    }
+
+    function render() {
+      root.querySelectorAll("[data-gmc-tab]").forEach(function (btn) {
+        var active = btn.getAttribute("data-gmc-tab") === state.tab;
+        btn.className = "button " + (active ? "button--primary" : "button--ghost");
+      });
+      root.querySelector('[data-gmc-panel="train"]').style.display = state.tab === "train" ? "grid" : "none";
+      root.querySelector('[data-gmc-panel="infer"]').style.display = state.tab === "infer" ? "grid" : "none";
+      if (state.tab === "train") renderTrain(); else renderInfer();
+    }
+
+    root.querySelectorAll("[data-gmc-tab]").forEach(function (btn) {
+      btn.addEventListener("click", function () { state.tab = btn.getAttribute("data-gmc-tab"); render(); });
+    });
+    el("preset").addEventListener("change", function () { applyPreset(this.value); render(); });
+    ["params", "layers", "hidden", "qheads", "kvheads", "headdim"].forEach(function (name) {
+      el(name).addEventListener("input", function () { el("preset").value = "custom"; render(); });
+    });
+    ["mode", "seq", "zero", "wprec", "kvprec", "recompute"].forEach(function (name) {
+      el(name).addEventListener("change", render);
+    });
+    ["tbatch", "cards", "ctxexp", "ibatch"].forEach(function (name) {
+      el(name).addEventListener("input", render);
+    });
+
+    applyPreset("llama2-7b");
+    render();
+  }
+
   /* ===================== 自动挂载 ===================== */
   var INITS = {
     neuron: initNeuron,
@@ -4352,7 +5961,13 @@
     "relu-arithmetic-demo": initReluArithmeticDemo,
     "kmeans-demo": initKmeansDemo,
     "pca-demo": initPcaDemo,
-    "decision-tree-demo": initDecisionTreeDemo
+    "decision-tree-demo": initDecisionTreeDemo,
+    "gradient-flow": initGradientFlow,
+    "regularization-fit": initRegularizationFit,
+    "metric-threshold": initMetricThreshold,
+    "positional-encoding": initPositionalEncoding,
+    "sampling-decode": initSamplingDecode,
+    "gpu-memory-calc": initGpuMemCalc
   };
 
   function mountAll() {

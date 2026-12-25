@@ -218,7 +218,7 @@ ApplyGradient(B);                      <b class="cw-tag">4</b></code></pre>
             一批里每个样本都会各自贡献一份梯度,代码把它们<strong>累加</strong>后再<strong>除以 <var>B</var></strong>(见后面 <code>ApplyGradient</code> 里的 <code>1/B</code>)。
             为什么要除?因为这样一来,梯度的<strong>大小就和“这批抓了多少个样本”无关</strong>了——batch 取 32 还是 256,得到的都是“平均每个样本希望参数往哪挪”,
             步子大小只由学习率 <var>η</var> 说了算。要是只求和不平均,batch 越大梯度越大,等于偷偷放大了步长。
-            (正因如此,后面<a class="xref" href="chapter-05.html#6-batch-size-该取多大-一个现实的权衡">第 6 节</a>才敢说“batch 翻倍、学习率大致也翻倍”。)
+            (注意:取平均只保证梯度尺度不随 batch 变。后面<a class="xref" href="chapter-05.html#6-batch-size-该取多大-一个现实的权衡">第 6 节</a>的“batch 翻倍、学习率大致也翻倍”是另一条经验规律——线性缩放规则(Goyal et al., 2017),思路是 batch 变大后一个 epoch 的更新步数变少,于是每步走大一点来补,并不是由取平均直接推出来的。)
           </p>
         </div>
 
@@ -268,7 +268,7 @@ ApplyGradient(B);                      <b class="cw-tag">4</b></code></pre>
         </p>
         <ul>
           <li><strong>太小(如 1,纯 SGD)</strong>:每步只看一个样本,梯度估计<strong>噪声很大</strong>,更新方向抖来抖去;但更新非常频繁,而且这种噪声<strong>有时反而有益</strong>——能帮忙跳出差的局部谷底。</li>
-          <li><strong>太大(如几千)</strong>:梯度估得<strong>很准、很稳</strong>,还能喂饱 GPU 的并行算力、跑得快;但每步都要算很多样本,更新次数变少,而且太稳有时反而<strong>更容易卡在平坦的次优区</strong>,泛化还可能变差。</li>
+          <li><strong>太大(如几千)</strong>:梯度估得<strong>很准、很稳</strong>,还能喂饱 GPU 的并行算力、跑得快;但每步都要算很多样本,更新次数变少,而且少了噪声的扰动,往往更容易收敛到又窄又陡的<strong>“尖锐”极小值</strong>,泛化可能变差(Keskar et al., 2017 的观察;小 batch 的噪声则倾向于把参数带到宽而平的“平坦”极小值,泛化更好)。</li>
           <li><strong>常用区间</strong>:实践中常取 <strong>32 / 64 / 128 / 256</strong> 这类 2 的幂(对硬件友好),在“稳”和“快”之间找平衡。本仓库的 MNIST 例子默认 batch=64。</li>
         </ul>
         <div class="callout callout--note reveal">

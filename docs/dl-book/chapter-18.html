@@ -496,10 +496,10 @@ for (int i = 0; i &lt; feature_dim_; i++)
         <div class="callout callout--warn reveal">
           <span class="callout__title">把整块 FFN 拿掉,只堆 Self-Attention 会怎样?</span>
           <p>
-            论文《Attention Is All You Need》的标题容易让人误以为“只要注意力就够了”。其实如果真把 FFN 整块删掉、只留纯注意力一层层堆,会立刻撞上两个致命问题:
+            论文《Attention Is All You Need》的标题容易让人误以为“只要注意力就够了”。其实如果真把 FFN 整块删掉、只留注意力一层层堆,会撞上两个大问题:
           </p>
           <ul>
-            <li><strong>秩坍塌(Rank Collapse)</strong>:纯自注意力每层都在对所有 token 做凸加权平均。反复平均十几层之后,整句话里所有词的向量会越平均越接近,最后迅速塌缩成几乎相同的向量,丢失词与词的区分度。</li>
+            <li><strong>秩坍塌(Rank Collapse)</strong>:纯自注意力每层都在对所有 token 做凸加权平均。Dong 等人 2021 年的论文《Attention is not all you need: pure attention loses rank doubly exponentially with depth》证明:<strong>既没有残差、也没有 FFN</strong> 的纯注意力一层层堆下去,整句话里所有词的向量会以双指数速度越平均越接近,塌缩成几乎相同的向量,丢失词与词的区分度。论文同时指出,挡住坍塌的头号功臣是<strong>残差连接</strong>,FFN 也能帮着减缓——所以只拿掉 FFN、保留残差,不至于立刻塌掉,但等于少了一道防线。</li>
             <li><strong>丢掉主力“记忆与推理仓库”</strong>:标准 Transformer 里大约 <strong>2/3 的参数都在 FFN</strong> 里。Attention 负责把远处的线索搬运到当前位置,FFN 负责对搬过来的线索做非线性条件组合并存放大量事实知识(例如把“巴黎 + 铁塔”映射到“法国”)。拆掉 FFN,模型空有信息路由通道,却装不下知识。</li>
           </ul>
         </div>
@@ -649,6 +649,19 @@ encoding[pos][i + 1] = std::cos(angle);
           <p>
             <strong>· 为什么是“加”到词向量上,而不是拼接?</strong> 相加<strong>不增加维度、不多花参数</strong>,模型能在同一组数里同时读到“是什么词 + 在第几位”。(也有模型改用<strong>可学习</strong>的位置向量,思路一样,只是编码从公式改成训练得到。)<br />
             <strong>· sin/cos 还有个隐藏好处:</strong> 位置 <code>pos+k</code> 的编码可以由位置 <code>pos</code> 的编码<strong>线性组合</strong>出来。于是模型很容易学会“相对位置”(比如“往前第三个词”),而不只是死记绝对位次。
+          </p>
+        </div>
+        <p>
+          上面的 4 维小表只看得到 4 行 4 列。下面的实验台按 <code>positional_encoding.cpp</code> 的同一个公式(底数 10000、偶数维 sin / 奇数维 cos)
+          把整张 位置 × 维度 表画成热力图,再挑两个位置 A、B 算它们编码的点积和余弦相似度,亲眼验证“隐藏好处”:
+        </p>
+        <div class="figure reveal">
+          <div data-lab="positional-encoding"></div>
+          <p class="figure__cap">
+            拖“序列长度”和“model_dim”看热力图怎么变:左边几列一行一变(高频),右边几列几乎是竖直色带(低频)。
+            再拖位置 A、B(或直接点热力图的行):右侧曲线是每个位置和 A 的余弦相似度,离 A 越远越低但会起伏;
+            左侧给出 PE(A)·PE(B),并把 A、B <strong>一起平移</strong>后重算——只要距离 k 不变,点积一模一样;
+            最后一行用一个只依赖 k 的旋转矩阵 M<sub>k</sub> 把 PE(A) 变成 PE(B),误差≈0,这就是“相对位置可由线性变换得到”。
           </p>
         </div>
 
@@ -1763,7 +1776,7 @@ Q₂[2] = [ q1 ]          ← 只在维 1 上,可能盯完全不同的词</code>
               <tr>
                 <td><strong>多层堆叠 N×</strong><br /><span class="muted">深度而非只靠宽</span></td>
                 <td>支持多步串行改写与跨层电路接力(例如 2 层以上才会长出的<a class="xref" href="chapter-30.html#32-上下文学习的引擎-两层接力的诱导头">诱导头</a>)</td>
-                <td>把 1 层做得再宽也只能做一次“一跳查表”,物理上拼不出上下文复制与多步推理</td>
+                <td>把 1 层做得再宽也只能做一次“一跳查表”:标准的诱导头式上下文复制需要两层注意力接力,单层很难做到,多步推理更难拼出</td>
               </tr>
               <tr>
                 <td><strong>LM Head</strong><br /><span class="muted">词表输出投影</span></td>
@@ -1880,5 +1893,6 @@ Q₂[2] = [ q1 ]          ← 只在维 1 上,可能盯完全不同的词</code>
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

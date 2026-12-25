@@ -85,7 +85,7 @@
         <div class="callout callout--note reveal">
           <span class="callout__title">为什么它也算“学习是怎么发生的”</span>
           <p>
-            监督学习和强化学习,是机器学习的<strong>两大学习范式</strong>(<a class="xref" href="chapter-00.html#机器学习的三大学习范式">第 0 章</a>那张范式地图里,还有个“无监督”管发现结构,本书不展开)。
+            监督学习和强化学习,是机器学习的<strong>两大学习范式</strong>(<a class="xref" href="chapter-00.html#机器学习的三大学习范式">第 0 章</a>那张范式地图里,还有个“无监督”管发现结构,本书放在番外<a class="xref" href="chapter-27.html">第 27 章</a>专门讲)。
             它们的底层<strong>还是这一部分那套</strong>:用一个网络算输出、定义一个“越大越好/越小越好”的目标、
             再用<a class="xref" href="chapter-06.html">反向传播</a>去调参数。区别只在于:<strong>目标从“贴好的标签”换成了“环境给的奖励”。</strong>
           </p>
@@ -516,9 +516,10 @@ QRow(state_key)[action] = old_q + config_.alpha * (target - old_q);    <b class=
 
         <h2>9. 动作太多怎么办:直接学策略(策略梯度 / Actor-Critic / PPO)</h2>
         <p>
-          Q-learning 每步都要 <code>max Q(s′,·)</code>——把所有动作比一遍挑最大。动作只有“左/右”时没问题;
-          可要是动作空间<strong>大得吓人</strong>呢?比如语言模型每一步要从<strong>几万个 token</strong> 里挑一个(<a class="xref" href="chapter-19.html">第 19 章</a>),
-          为每个 token 维护 Q 并取 max,代价和存储都难以接受。
+          Q-learning 每步都要 <code>max Q(s′,·)</code>——把所有动作比一遍挑最大。动作是有限个时,这其实不贵:Q 网络一次前向就能吐出全部动作的 Q 值,取 max 很便宜;
+          真正没法逐个比的是<strong>连续动作</strong>(比如机械臂关节转多少度)。语言模型每一步要从<strong>几万个 token</strong> 里挑一个(<a class="xref" href="chapter-19.html">第 19 章</a>),
+          它偏向策略方法也不是因为 max 太贵,而是:奖励通常要等<strong>整段回答写完</strong>才给,逐 token 估 Q 很难估准;生成需要保留随机性的<strong>随机策略</strong>,而 Q-learning 导出的是确定性的“取 max”;
+          更关键的是,预训练好的语言模型<strong>本身就是一个策略</strong>(输出下一个 token 的概率分布),可以直接从它出发微调。
         </p>
         <p>
           这时换个思路:<strong>不去估每个动作的价值,直接学“出招习惯” π<sub>θ</sub>(<var>a</var>|<var>s</var>)</strong>——
@@ -924,7 +925,7 @@ auto eval = agent.Evaluate(env, OpponentType::RANDOM, eval_games); <b class="cw-
           <details class="quiz__item">
             <summary class="quiz__q">问题 5:动作空间巨大(如语言模型的几万 token)时,为什么偏爱策略梯度/PPO 而不是 Q-learning?</summary>
             <div class="quiz__a">
-              <p>Q-learning 每步要 <code>max Q(s′,·)</code>,得把所有动作比一遍;动作有几万个时代价太大。策略梯度直接用网络输出各动作的概率、按“回报高就加大概率”来学,不必逐个估价值。PPO 再用裁剪把单次更新幅度限住(RLHF 里通常还额外用 KL 拴住冻结的原模型),因此成为 RLHF 的常用算法。</p>
+              <p>不是因为取 max 太贵——Q 网络一次前向就输出全部动作的 Q 值,取 max 很便宜(真正难取 max 的是连续动作)。语言模型偏爱策略梯度主要有三点:奖励通常在整段回答结束才给,逐 token 估 Q 很难估准;生成需要随机采样的策略,而 Q-learning 导出的是确定性的取 max;预训练语言模型本身就输出下一个 token 的概率分布,天生是个策略,可以直接从它出发、按“回报高就加大概率”微调。PPO 再用裁剪把单次更新幅度限住(RLHF 里通常还额外用 KL 拴住冻结的原模型),因此成为 RLHF 的常用算法。</p>
             </div>
           </details>
           <details class="quiz__item">

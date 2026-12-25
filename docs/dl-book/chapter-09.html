@@ -104,30 +104,23 @@ for (auto &amp;w : weight[i])
           (<code>BeforeStep</code> + <code>CalcChangeValue</code>)讲透了;这里不再复述,只关心在<strong>训练栈</strong>里通常怎么选、怎么配。
         </p>
         <p>
-          实务上的默认答案大多是 <strong>AdamW</strong>:Adam 那套“方向 + 自适应步长 + 偏差校正”省心又稳,
-          再把 <span class="term">weight decay</span>(权重衰减,<a class="xref" href="chapter-10.html">第 10 章</a>详讲)从梯度里<strong>解耦</strong>出来,
-          正则力度更可控,训 Transformer、训大模型几乎都是它。
-          不确定用啥时先 AdamW;想看 SGD / Momentum / Adam 在同任务上谁收敛更快,跑
-          <code>optimizer_bench</code> demo(<a class="xref" href="chapter-08.html#8-到底用哪个">第 8 章</a>)。
+          实务上的默认答案大多是 <strong>AdamW</strong>。它和 Adam 差在哪、为什么要“解耦”,
+          <a class="xref" href="chapter-08.html#6-adamw-把-weight-decay-解耦">第 8 章 AdamW 小节</a>已经连公式带源码讲过,这里只记三条要点:
         </p>
+        <ul>
+          <li><strong>不确定就先选它</strong>:Adam 的自适应步长 + 解耦的 <span class="term">weight decay</span>(权重衰减,<a class="xref" href="chapter-10.html">第 10 章</a>详讲),训 Transformer、训大模型几乎都是它;</li>
+          <li><strong>衰减只管权重</strong>:weight decay 不进 Adam 的 m/v,单独让权重按 1 − lr·wd 收缩,bias 不衰减;</li>
+          <li><strong>想横向比一比</strong>:SGD / Momentum / Adam 在同任务上谁收敛更快,跑 <code>optimizer_bench</code> demo(<a class="xref" href="chapter-08.html#8-到底用哪个">第 8 章</a>)。</li>
+        </ul>
         <figure class="code-walk reveal">
           <figcaption class="code-walk__file">训练栈里的优化器两行配置(C++ 接口)</figcaption>
           <pre class="code-walk__code"><code>net.set_optimizer_function(OPTIMIZER_ADAMW);       <b class="cw-tag">1</b>
 net.optimizer_function()-&gt;set_weight_decay(1e-4); <b class="cw-tag">2</b></code></pre>
           <ol class="code-walk__notes">
             <li>一行换优化器——和激活函数一样是可插拔策略(<a class="xref" href="chapter-08.html#7-代码里怎么统一起来">第 8 章</a>)。</li>
-            <li><code>weight_decay</code> 只作用在<strong>权重</strong>上,bias 不衰减;AdamW 把衰减独立加在更新量末尾,而不是混进梯度里被 √v 削弱。</li>
+            <li>衰减系数 <code>1e-4</code> 只是示例取值,只作用在权重上;它在 AdamW 源码里怎么“单独叠在更新量末尾”,见<a class="xref" href="chapter-08.html#6-adamw-把-weight-decay-解耦">第 8 章那段源码对比</a>。</li>
           </ol>
         </figure>
-        <div class="callout callout--tip reveal">
-          <span class="callout__title">AdamW 在代码里只多这一笔</span>
-          <p>
-            自适应步长照 Adam 算;差别是 weight decay <strong>单独</strong>叠上去。完整推导见
-            <a class="xref" href="chapter-08.html#6-adamw-把-weight-decay-解耦">第 8 章 AdamW 小节</a>:
-          </p>
-          <pre class="code-walk__code"><code>if (weight_pos != -1 &amp;&amp; weight_decay_ != 0.0)
-  adaptive += learning_rate * weight_decay_ * param_value;</code></pre>
-        </div>
 
         <h2>3. 梯度消失与梯度爆炸</h2>
         <p>
@@ -182,7 +175,7 @@ net.optimizer_function()-&gt;set_weight_decay(1e-4); <b class="cw-tag">2</b></co
         </div>
 
         <h3>套到具体元凶上:谁把 <var>r</var> 推离了 1</h3>
-        <p>有了“因子连乘”这个根,常见诱因就都能归成一句话——它们要么把 <var>r</var> 压到小于 1,要么把 <var>r</var> 顶到大于 1:</p>
+        <p>有了“因子连乘”这个根,常见诱因大多能归成一句话——它们要么把 <var>r</var> 压到小于 1,要么把 <var>r</var> 顶到大于 1(学习率过大是个例外,它属于优化本身发散,下面单独点出):</p>
         <ul>
           <li>
             <span class="pill">梯度消失</span>(<var>r</var> &lt; 1,越传越小)
@@ -197,8 +190,8 @@ net.optimizer_function()-&gt;set_weight_decay(1e-4); <b class="cw-tag">2</b></co
             <span class="pill">梯度爆炸</span>(<var>r</var> &gt; 1,越传越大)
             <ul>
               <li><strong>权重过大 / 初始化不当</strong>:<var>w</var> 偏大让因子 &gt;1,连乘就指数级放大。</li>
-              <li><strong>学习率过大</strong>:就算梯度本身正常,一步 <var>w</var> ← <var>w</var> − <var>η</var>·<var>g</var> 迈得太猛,会把参数推进激活的极端区,下一轮梯度更大——形成<strong>正反馈</strong>,几步就发散成 NaN。</li>
-              <li><strong>输入没归一化</strong>:<var>x</var> 尺度过大,第一层的 <var>net</var> 就偏离正常范围,整条链的数值跟着一起失控。(<a class="xref" href="chapter-11.html#5-数据预处理-先把数据摆正">第 11 章</a>)</li>
+              <li><strong>学习率过大(严格说是另一类问题)</strong>:这不是反传连乘的 <var>r</var> &gt; 1,而是<strong>优化本身发散</strong>——就算每一步算出的梯度都正常,<var>w</var> ← <var>w</var> − <var>η</var>·<var>g</var> 迈得太猛,会越过谷底跳到对面更高处,loss 和梯度一轮比一轮大,形成<strong>正反馈</strong>,几步就冲成 NaN。症状和梯度爆炸很像,所以常放在一起排查;而且参数被越甩越大后,也会反过来让上一条的权重因子 &gt;1,两者互相加剧。</li>
+              <li><strong>输入没归一化</strong>:<var>x</var> 尺度过大,第一层的 <var>net</var> 就偏离正常范围。它不直接等于 <var>r</var> &gt; 1:对 Sigmoid/Tanh 反而是推进饱和区、助长<strong>消失</strong>;它和“爆”的关系主要在于权重梯度 ∝ <var>x</var>,同一个学习率就显得过猛,更容易出现上一条那种发散。(<a class="xref" href="chapter-11.html#5-数据预处理-先把数据摆正">第 11 章</a>)</li>
               <li><strong>RNN 尤其危险</strong>:它沿时间步反复乘<strong>同一个</strong>权重矩阵 <var>T</var> 次,相当于一张超深网络,两头都比普通网络更容易失控。(<a class="xref" href="chapter-14.html">第 14 章</a>)</li>
               <li><strong>怎么救</strong>:<a class="xref" href="chapter-09.html#4-防止训练踩空-梯度裁剪">梯度裁剪</a>(直接给梯度封顶,下一节)、<a class="xref" href="chapter-09.html#5-学习率不必一成不变-调度器">warmup 热身</a>(前期用小学习率)、把输入缩放到合理尺度。</li>
             </ul>
@@ -230,6 +223,16 @@ net.optimizer_function()-&gt;set_weight_decay(1e-4); <b class="cw-tag">2</b></co
             </svg>
           </div>
           <p class="figure__cap">初始化管“起跑姿势”,激活函数管“坡度”,裁剪和 warmup 管“别一脚踩空”。几样配合,训练才稳。</p>
+        </div>
+        <div class="figure reveal">
+          <div data-lab="gradient-flow"></div>
+          <p class="figure__cap">
+            动手玩:拖层数 L、换激活函数和初始化,看每一层梯度的柱子(对数刻度,输出端误差记为 1)。
+            <strong>Sigmoid + Xavier</strong> 一加深柱子就往下掉(消失);<strong>ReLU + He</strong>、<strong>Tanh + Xavier</strong> 让 <var>r</var> ≈ 1,50 层也几乎是平的;
+            <strong>Tanh + He</strong> 或“普通均匀 U(−0.5, 0.5)”会让柱子冲天(爆炸)——这时勾上<strong>梯度裁剪</strong>,总长度被压回阈值,但层与层之间的比例纹丝不动:裁剪是急救,不治本;对消失它更是毫无帮助。
+            这是<strong>示意模型</strong>:每层因子 <var>r</var> = 激活导数典型值(Sigmoid 取最大值 0.25、Tanh 取最大值 1、ReLU 一半导数 1 一半 0,取均方根 ≈ 0.71)× 权重增益 √(fan_in·Var(w)),
+            忽略了权重变大后激活被推进饱和区等效应;裁剪阈值 c = 10 也只是示意值。
+          </p>
         </div>
 
         <h2>4. 防止训练“踩空”:梯度裁剪</h2>
@@ -687,13 +690,9 @@ net.Train(data, target, callback, 10000, 64);</code></pre>
             </tbody>
           </table>
         </div>
-        <div class="callout callout--tip reveal">
-          <span class="callout__title">黄金第一步:先过拟合 10 条样本</span>
-          <p>
-            拿 <strong>10 条数据</strong>让模型死记到损失≈0。如果连这都做不到,先怀疑代码/数据管道,
-            而不是急着调 scheduler。<a class="xref" href="chapter-11.html#6-训练不动一份排查清单">第 11 章</a>也强调这一招。
-          </p>
-        </div>
+        <p class="muted">
+          拧这些旋钮之前,先做<a class="xref" href="chapter-11.html#6-训练不动一份排查清单">第 11 章的“黄金第一步”</a>:让模型死记住 10 条样本。背不下来,多半是代码或数据管道有 bug,调 scheduler 也没用。
+        </p>
 
         <section class="summary reveal">
           <h2>小结</h2>
@@ -743,5 +742,6 @@ net.Train(data, target, callback, 10000, 64);</code></pre>
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

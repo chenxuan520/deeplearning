@@ -173,6 +173,23 @@
             想让模型自己挑出少数关键特征,用 L1;只想让它整体收敛、别走极端,用 L2(也是深度学习里的默认选择)。
           </p>
         </div>
+        <p>
+          这把“往 0 拉”到底有多管用?拿最经典的例子亲眼看一下:用<strong>多项式</strong>去拟合一条带噪声的 sin 曲线。
+          多项式的<strong>阶数</strong>就是模型复杂度(阶数越高、参数越多),<var>λ</var> 就是上面公式里那个惩罚力度;蓝点是拿来学的训练点,粉色小圈是拟合时看不见的测试点。
+        </p>
+        <div class="figure reveal">
+          <div data-lab="regularization-fit"></div>
+          <p class="figure__cap">
+            动手玩:默认是 <strong>12 阶多项式、12 个训练点、<var>λ</var> = 0</strong>——训练误差几乎为 0,曲线却在点与点之间狂甩,测试误差上百,典型过拟合。
+            ① 把 <var>λ</var> 往右拖到 1e-3 左右(或点“加 L2 救场”):权重平方和 Σw² 从千万级缩到两位数,曲线被“捋平”,测试误差落回 0.13 左右——这就是 weight decay 把权重往 0 拉;
+            再一路拖到 1e0 以上,曲线被压扁成近乎水平的线,又滑向欠拟合。
+            ② 把阶数从 1 拖到 15,看下方小图:训练误差(蓝)一路降,测试误差(粉)先降后升——正是<a class="xref" href="chapter-10.html#3-偏差与方差-欠拟合和过拟合的根">第 3 节</a>那条 U 形曲线。
+            ③ 把 <var>λ</var> 归零、训练点加到 30,同样的 12 阶也老实了——这就是<a class="xref" href="chapter-10.html#7-数据增强以及更多数据这剂猛药">第 7 节</a>说的“更多数据是最强正则”。
+            测试误差永远压不到噪声底线 σ² = 0.0625 以下,那就是第 3 节的“不可约噪声”。
+            (示意:这里用岭回归闭式解直接算出最优权重,不走梯度下降;常数项当 bias 不惩罚,和仓库 <code>set_weight_decay</code> 只衰减 weight 的约定一致;诊断用的是经验阈值。
+            下面的 Dropout 和 early stopping 没在这里实现,但它们和 <var>λ</var> 是同一个思路:给“拟合能力”踩一脚刹车。)
+          </p>
+        </div>
 
         <h2>5. Dropout:让神经元“随机罢工”</h2>
         <p>
@@ -294,8 +311,9 @@ rm -f demo/mnist/mnist/demo.dropout.param
             </table>
             <p class="calc-table__cap">
               三组对照讲完了整节课:基线 train 冲到 <strong>100%</strong>(彻底背题)、test 卡在 93.62%;
-              <strong>dropout 0.2 双指标全胜</strong>——test 更高、test loss 低了 12%,还阻止了 100% 死记;
-              而 0.5 丢得太多,模型学不动了(<strong>欠拟合</strong>),反而掉分。
+              <strong>dropout 0.2 在这次运行里两项 test 指标都更好</strong>——test 高约 0.6 个百分点、test loss 低了 12%,还阻止了 100% 死记;
+              而 0.5 丢得太多,train 仍有 98.38%、谈不上真正的欠拟合,但<strong>正则过强、拟合能力被压低</strong>,test 反而掉分。
+              (提醒:这是<strong>单次运行</strong>的结果,0.6 个百分点的差距可能落在换随机种子的波动范围内,严谨的结论要多跑几个种子取平均。)
               这就是正则化的真实性格:不是免费午餐,而是<strong>拿一点训练表现,换泛化的稳健</strong>——
               剂量也要刚刚好,裂口越大它越值,过量反而伤模型。
             </p>
@@ -429,5 +447,6 @@ rm -f demo/mnist/mnist/demo.dropout.param
     </main>
 
     <script src="assets/book.js"></script>
+    <script src="assets/labs.js"></script>
   </body>
 </html>

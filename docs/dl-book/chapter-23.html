@@ -164,23 +164,30 @@ demo_network.set_lr_scheduler(std::make_shared&lt;WarmupCosineLR&gt;(
         <h2>5. 第四步 · 训练:这一行 <code>Train</code> 背后的循环</h2>
         <p>
           真正的训练只有一句话:<code>Train(...)</code>。但它内部,正是<a class="xref" href="chapter-00.html">第 0 章</a>那个“预测 → 对答案 → 算损失 → 微调”的循环,
-          把 6 万张图反复过 5 遍。传进去的那个 <code>each_step</code> 回调,只是让我们<strong>每个 epoch 末偷看一眼成绩</strong>。
+          把 6 万张图反复过 5 遍。传进去的那个 <code>each_step</code> 回调每一步都会被调用,我们在里面过滤成<strong>每个 epoch 末偷看一眼成绩</strong>。
         </p>
         <figure class="code-walk reveal">
           <figcaption class="code-walk__file">src/demo/mnist/main.cpp · 训练主调用与回调(精简)</figcaption>
           <pre class="code-walk__code"><code>auto each_step = [&amp;](NeuralNetwork &amp;net, int step, bool &amp;) {
-  // 只在每个 epoch 末算一次 loss / 准确率, 打印出来
+  // Train 每走完一个 step 就回调一次; 不是 epoch 末就直接返回
+  int next_step = step + 1;
+  if (next_step % steps_per_epoch != 0 &amp;&amp; next_step != total_steps) {
+    return;
+  }                                                          <b class="cw-tag">1</b>
+  int ep = next_step / steps_per_epoch;
+  // epoch 末才算一次 loss / 准确率, 打印出来
   double test_loss = 0;
   net.CalcLoss(test_data, test_target, test_loss);
-  double acc = Accuracy(net, test_data, test_labels);       <b class="cw-tag">1</b>
-  cout &lt;&lt; "epoch ... test_acc=" &lt;&lt; acc &lt;&lt; endl;
+  double acc = Accuracy(net, test_data, test_labels);       <b class="cw-tag">2</b>
+  cout &lt;&lt; "epoch " &lt;&lt; ep &lt;&lt; " ... test_acc=" &lt;&lt; acc &lt;&lt; endl;
 };
 
 demo_network.Train(train_data, train_target,
-                   each_step, total_steps, batch_size, base_lr);  <b class="cw-tag">2</b></code></pre>
+                   each_step, total_steps, batch_size, base_lr);  <b class="cw-tag">3</b></code></pre>
           <ol class="code-walk__notes">
+            <li><code>Train</code> 内部每跑完一个 batch(一 step)就调用一次回调,传进来的 <code>step</code> 是从 0 数起的步号。所以要自己用 <code>steps_per_epoch</code> 过滤:只有走到一个 epoch 的最后一步(或整个训练的最后一步)才往下算。</li>
             <li>回调里顺便调 <code>CalcLoss</code> 看损失、调下面的 <code>Accuracy</code> 看准确率,让你亲眼看到它俩一个降、一个升。</li>
-            <li>核心就这一句。下面这张图拆开它每一步在做什么。</li>
+            <li>核心就这一句。注意第 4 个参数在 <code>neural_network.h</code> 里名叫 <code>epoch_num</code>,其实是<strong>总 step 数</strong>(内部循环每轮只跑一个 batch),所以这里传的是 <code>total_steps</code>,不是 5。下面这张图拆开它每一步在做什么。</li>
           </ol>
         </figure>
         <div class="figure figure--reading reveal">

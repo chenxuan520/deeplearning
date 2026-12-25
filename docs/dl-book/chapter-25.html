@@ -80,10 +80,8 @@
         <div class="callout callout--note reveal">
           <span class="callout__title">试玩永远读取 stable 通道</span>
           <p>
-            页面不绑定任何版本文件名,只读固定的 <code>channels/stable.json</code>;
-            模型仓根据完整同预算循环、双颜色外部对手谱和高预算回归门禁晋升生产模型。
-            <code>fast</code> 与 <code>deep</code> 通道另行保留专项模型,历史权重均可回滚。
-            因此以后换模型不需要再修改本章正文或试玩前端。
+            页面不写死版本文件名,只读模型仓固定的 <code>channels/stable.json</code>;模型仓经过回归门禁后才把新冠军挂上 stable,
+            历史权重均可回滚。所以以后换模型,本章正文和试玩前端都不用改。
           </p>
         </div>
         <div class="callout callout--tip reveal">
@@ -174,9 +172,8 @@ else
         <div class="callout callout--warn reveal">
           <span class="callout__title">上一手不是“装饰平面”</span>
           <p>
-            网络输入包含 last-move plane,所以相同棋盘、不同上一手是<strong>两个不同输入</strong>。
-            一次浏览器移植审查发现旧 EvalCache key 只含行棋方与棋盘,会错误复用另一个上一手的输出;
-            实测两种输入的某些 logits 可差到 0.781。现在 key 已改成“行棋方 + 上一手 + 棋盘”,并新增碰撞单测。
+            网络输入包含 last-move plane,所以相同棋盘、不同上一手是<strong>两个不同输入</strong>,输出也可能不同。
+            凡是按“输入”做缓存的地方都必须把上一手算进去——项目真在这里栽过跟头,见<a class="xref" href="chapter-25.html#9-七个真坑-为什么能运行离能学会很远">第 9 节“缓存键漏上一手”</a>。
           </p>
         </div>
 
@@ -266,7 +263,7 @@ v = tanh(value_output(hidden));                 <b class="cw-tag">3</b></code></
         </div>
         <p>
           这也是为什么复制网络时只复制“可训练参数”不够:BN running statistics 不是梯度参数,却直接决定推理输出。
-          漏复制它们时,worker 会拿 mean=0/variance=1 做归一化,整批自对弈标签都可能漂掉。
+          项目的并行自对弈就真漏复制过一次,见<a class="xref" href="chapter-25.html#9-七个真坑-为什么能运行离能学会很远">第 9 节“批归一化运行统计漏复制”</a>。
         </p>
 
         <h2>4. MCTS:PUCT 如何把“直觉”变成“算过”</h2>
@@ -464,8 +461,8 @@ for (sample : batch) {
         <h2>7. 并行训练、缓存、断点续训与门禁</h2>
         <p>
           最终训练使用 48 个并行自对弈线程(<code>worker</code>),每个持有独立网络副本;同一轮权重固定。
-          64 分片局面缓存用“行棋方 + 上一手 + 棋盘”作完整键,命中后直接复用策略概率和价值估计,用内存换 CPU。
-          一次移植审查还发现旧缓存键漏了“上一手”平面,导致同盘不同上一手错误碰撞;修复后旧日志里的 50%–56% 命中率不再当作有效性能成绩。
+          64 分片局面缓存用“行棋方 + 上一手 + 棋盘”作完整键(早期漏过“上一手”,是<a class="xref" href="chapter-25.html#9-七个真坑-为什么能运行离能学会很远">第 9 节</a>的一个真坑),
+          命中后直接复用策略概率和价值估计,用内存换 CPU。
         </p>
         <div class="table-wrap reveal">
           <table class="calc-table calc-table--wrap">
@@ -480,13 +477,12 @@ for (sample : batch) {
           </table>
         </div>
         <p>
-          断点文件(checkpoint)不只有权重:<code>latest.net</code> + <code>latest.opt</code> + <code>latest.state</code> + <code>buffer.bin</code>。
-          网络/Adam/轮数每轮保存,Replay Buffer 每 10 轮保存,可恢复到<strong>最近一次耐久状态</strong>;
-          随机数发生器没有序列化,因此不是逐 bit 复现。训练器之外还有保活脚本(<code>watchdog</code>)与平台期监控器(<code>plateau monitor</code>)判定真正瓶颈。
+          断点文件(checkpoint)不只有权重,具体能恢复什么、不能恢复什么见下文;
+          训练器之外还有保活脚本(<code>watchdog</code>)与平台期监控器(<code>plateau monitor</code>)判定真正瓶颈。
         </p>
         <div class="callout callout--warn reveal">
           <span class="callout__title">门禁比“loss 下降”更重要</span>
-          <p>自对弈分布一直变,损失下降不保证对所有风格都更强。项目保存每 5 轮快照,并用旧站七种考官做全谱测评;代际相性曾出现“这代打穿宗师(MCTS+NN),下一代却输大师(小型神经网络+启发式)”的剧烈振荡。</p>
+          <p>自对弈分布一直变,损失下降不保证对所有风格都更强。所以项目保存每 5 轮快照,并用旧站七种考官做全谱测评;真实出现过的代际振荡见下文“为什么还要保存每 5 轮快照”。</p>
         </div>
 
         <h3>一轮训练(iteration)的真实顺序</h3>
@@ -516,8 +512,7 @@ for (sample : batch) {
         </p>
         <p>
           同轮还共享一个 64 分片局面缓存(<code>EvalCache</code>)。不同对局开局常走到相同局面,命中时连网络前向都省掉。
-          但缓存只能在权重固定期间使用;一轮训练更新后必须整体丢弃。后来审查还发现缓存键必须包含
-          <strong>行棋方 + 上一手位置 + 225 格棋盘</strong>,少任何输入平面都会产生“假命中”。
+          但缓存只能在权重固定期间使用,一轮训练更新后必须整体丢弃;键也必须覆盖网络的全部输入,少一个平面就会“假命中”。
         </p>
 
         <h3>断点文件能恢复什么,不能恢复什么</h3>
@@ -643,10 +638,9 @@ for (sample : batch) {
         </ol>
         <p>
           这三条把“模型似乎已经不错”拆成可检查条件:代际不再进步、拟合曲线不再下降、外部对手也稳定过线。
-          实际主线由用户在 iter440 基于实测收益人工收口:iter415 对 iter360 在48 sims
-          下23:27、600 sims下25:25;iter440 gate 10:10，policy/value loss 为
-          2.6492/1.1161，后期下降没有转化成稳定棋力提升。完整理由与逐轮记录见模型仓
-          <code>training/TRAINING_NOTES.md</code>。
+          实际主线在 iter440 按实测收益人工收口:此时 policy/value loss 为 2.6492/1.1161,曲线还在缓慢下降,
+          但相隔几十轮的新旧快照对打已接近五五开、门禁 10:10——后期下降没有转化成稳定棋力提升。
+          逐轮记录见模型仓 <code>training/TRAINING_NOTES.md</code>。
         </p>
 
         <h2>9. 七个真坑:为什么“能运行”离“能学会”很远</h2>
@@ -655,8 +649,8 @@ for (sample : batch) {
           <li><strong>终局符号错一层</strong>:价值按待行方视角,回传逐层翻转;少翻/多翻一次会把必胜教成必败。</li>
           <li><strong>首次访问估计(FPU)过度悲观</strong>:早期 Q 接近平坦,访问过的第一条边永久领先,搜索锁死。</li>
           <li><strong>假随机考官</strong>:均匀评估器再走 MCTS 时并不随机,并列取最大值会固定挑左上;必须直接随机合法手。</li>
-          <li><strong>批归一化运行统计漏复制</strong>:并行线程只有可训练参数,推理均值/方差仍是初始值,所有评估都会漂。</li>
-          <li><strong>缓存键漏上一手</strong>:输入明明包含上一手平面,缓存只看棋盘会把不同输入当成同一状态;浏览器移植的逐值对齐审查才把它揪出来。</li>
+          <li><strong>批归一化运行统计漏复制</strong>:<a class="xref" href="chapter-25.html#推理时-bn-为什么可以折进卷积">推理时 BN</a> 靠 running mean/variance 归一化,它们不是梯度参数。并行线程复制网络时只拷了可训练参数,副本拿着初始的 mean=0/variance=1 去归一化,所有评估整体漂移,整批自对弈标签也跟着漂;补上运行统计的复制后,副本与主网络逐值一致。</li>
+          <li><strong>缓存键漏上一手</strong>:输入明明包含上一手平面,相同棋盘、不同上一手是两个不同输入;旧 EvalCache 键却只含行棋方与棋盘,会把另一个上一手的输出错误复用过来,实测某些原始打分(logits)可差到 0.781。这个坑直到浏览器移植做逐值对齐审查才被揪出来;现在键改成“行棋方 + 上一手 + 棋盘”并新增碰撞单测,修复前日志里 50%–56% 的缓存命中率也不再当作有效性能成绩。</li>
           <li><strong>只看刚训练出的候选模型</strong>:不同代际对手相性剧烈摆动;最终必须冻结快照对七种风格做全谱扫分。</li>
         </ol>
         <p>项目当前有 4509 项自动检查,覆盖规则、满盘和棋、编码、上一手 cache key、8 对称、MCTS 必杀与访问分布、严格树预算、崩溃安全 checkpoint、教师策略不控制行为、policy-only 冻结与优化器恢复。真正耗时的不是写类,而是证明每个约定都没暗中反号或退化。</p>
@@ -684,8 +678,9 @@ for (sample : batch) {
           </p>
         </div>
 
-        <h2>10. 从 AlphaZero 到 AlphaGo Zero</h2>
+        <h2>10. 对照原版:AlphaGo Zero 与 AlphaZero</h2>
         <p>
+          先理一下时间线:AlphaGo Zero(2017 年 10 月发表)在先,只下围棋;AlphaZero(2017 年 12 月预印本)在后,把同一套方法推广到国际象棋和将棋。
           本项目和 AlphaGo Zero 的核心闭环一致:统一策略价值网络 + MCTS + 纯自对弈 + 新旧门禁。
           差距主要是工程规模:19 万参数/CPU/15×15 对比数百万到数亿参数/TPU/19×19,以及搜索批处理、异步 actor-learner、树复用、推理服务等基础设施。
         </p>

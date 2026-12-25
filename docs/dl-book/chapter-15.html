@@ -65,7 +65,7 @@
         </div>
         <p>
           <a class="xref" href="chapter-14.html">第 14 章</a> RNN 若直接吃 one-hot,通常还会乘一个矩阵 <var>W</var><sub>x</sub> 变成稠密向量——
-          其实那个 <var>W</var><sub>x</sub> 的<strong>每一行</strong>,就是一个词的嵌入向量(下面第 3 节)。
+          其实那个 <var>W</var><sub>x</sub>(形状 隐藏维度 × <var>V</var>,和 one-hot 相乘时恰好挑出一列)的<strong>每一列</strong>,就是一个词的嵌入向量——把它转置过来,就是下面第 3 节那张“每行一词”的嵌入表 <var>E</var>。
         </p>
 
         <h2>2. one-hot 的两个毛病</h2>
@@ -599,8 +599,8 @@ output_vec[dim] += grad_scale * lr * input_vec[dim]; <b class="cw-tag">2</b></co
         <div class="callout callout--tip reveal">
           <span class="callout__title">和语言模型的关系</span>
           <p>
-            <a class="xref" href="chapter-19.html">第 19 章</a> LM Head 也要对词表 softmax,词表一大同样头疼——大模型用<strong>子词 BPE</strong>控词表、
-            用<strong>采样 softmax</strong> 等技巧减负。思想一脉相承:别每一步都对 10 万个词算全概率。
+            <a class="xref" href="chapter-19.html">第 19 章</a> LM Head 也要对词表 softmax,词表一大同样头疼——不过主流大模型预训练时一般还是对<strong>整个词表</strong>算完整 softmax:
+            靠<strong>子词 BPE</strong>把词表控制在可接受的规模,再靠 GPU 大矩阵乘把这笔计算硬扛下来。<strong>采样 softmax</strong>、负采样这类“只算一小撮词”的近似,主要流行在 word2vec 这类早期模型里。目标一脉相承:别让词表大小拖垮训练。
           </p>
         </div>
 
