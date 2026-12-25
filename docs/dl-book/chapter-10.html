@@ -154,7 +154,15 @@
           <span class="label">λ 控制惩罚力度;它等价于每步让权重“缩水”一点,所以又叫 weight decay(权重衰减)</span>
         </div>
         <p>
+          把模型里所有权重 <var>w</var><sub>1</sub>, <var>w</var><sub>2</sub>, …, <var>w</var><sub>n</sub> 排成一根长向量 <var>θ</var>,它的总长度
+          ‖<var>θ</var>‖<sub>2</sub> = √(<var>w</var><sub>1</sub><sup>2</sup> + <var>w</var><sub>2</sub><sup>2</sup> + … + <var>w</var><sub>n</sub><sup>2</sup>)
+          叫做<span class="term">权重范数</span>(即权重 L2 范数,和<a class="xref" href="chapter-09.html#4-防止训练踩空-梯度裁剪">第 9 章梯度裁剪</a>里的 L2 范数算法完全一样)。
+          注意它量的不是“参数有多少个”,而是<strong>参数数值整体有多大</strong>:一个权重为 0 时对范数贡献是 0;死记硬背也不会给网络添参数,而是把已有权重撑得很大。
+          上面 L2 惩罚项 <var>λ</var>·‖<var>θ</var>‖<sub>2</sub><sup>2</sup> 用的是平方,大权重挨罚格外重,逼着网络用“很多小权重合力”代替“少数大权重硬扛”。
+        </p>
+        <p>
           效果是把权重<strong>往 0 拉一把</strong>,模型变得更“平滑、克制”,不会为了迁就某几个训练样本而走极端,泛化通常更好。
+          (到了<a class="xref" href="chapter-30.html#22-真正的谜题-训练准确率早-100-了谁在逼它换掉背题回路">第 30 章讲顿悟</a>时还会看到:正是权重范数这笔“租金”,会在漫长训练后把昂贵的背题电路挤掉、逼出更省权重的泛化规律。)
           在代码里,它就是<a class="xref" href="chapter-08.html">第 8 章</a>优化器接口的一个开关:
         </p>
         <figure class="code-walk reveal">

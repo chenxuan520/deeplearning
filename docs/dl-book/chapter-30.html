@@ -52,7 +52,8 @@
             <li><strong>顿悟(Grokking)</strong>为什么会在训练准确率早早 100% 之后发生,以及为什么砍小数据集反而会出现<strong>反顿悟(Ungrokking)</strong>;</li>
             <li>两个已经被完整拆解出来的内部电路:模加法的<strong>傅里叶时钟</strong>,以及需要两层接力的<strong>诱导头</strong>;</li>
             <li>为什么黑盒研究近几年才真正推进:Transformer 的<strong>残差流</strong>总线视角,以及打破“一神经元一概念”的<strong>特征叠加</strong>;</li>
-            <li>打开黑盒的四样工具:线性探针、激活修补、<strong>稀疏自编码器(SAE)</strong> 与激活引导,以及它们目前的边界。</li>
+            <li>打开黑盒的四样工具:线性探针、激活修补、<strong>稀疏自编码器(SAE)</strong> 与激活引导,以及它们目前的边界;</li>
+            <li>回到起点对照<strong>人脑与大模型</strong>:860 亿神经元 / 100 万亿突触怎么和参数量对应,以及记忆、反馈回路、20 瓦功耗差从哪来。</li>
           </ul>
         </section>
 
@@ -364,7 +365,9 @@
         <p>
           打开 <a class="xref" href="chapter-08.html#6-adamw-把-weight-decay-解耦">AdamW</a> 的 <a class="xref" href="chapter-10.html#4-l2-正则--weight-decay-别让权重太嚣张">weight decay</a>(<var>λ</var> &gt; 0)后,每一步更新成了两股力量的拔河:
           交叉熵残差梯度推着权重往大走,weight decay 则按比例把每个权重往 0 拉(−<var>λθ</var>)。
-          网络每维持 1 单位的权重 L2 范数,每一步都要交一笔固定的衰减代价,必须靠这部分权重换来的损失下降才能抵消。
+          这里用来记账的尺子是<strong>权重 L2 范数</strong> ‖<var>θ</var>‖<sub>2</sub> = √(Σ <var>w</var><sub>i</sub><sup>2</sup>)——它量的不是参数个数,而是全部权重数值合起来有多“大”(见<a class="xref" href="chapter-10.html#4-l2-正则--weight-decay-别让权重太嚣张">第 10 章 §4</a>)。
+          在没有归一化层的网络里,把权重整体放大就像把输出的“信心音量旋钮”往上拧(这也是本仓库顿悟 demo 默认关闭 LayerNorm 的原因:LayerNorm 会把尺度重新拉平,削弱权重范数和得分的直接挂钩)。
+          网络每维持 1 单位的权重 L2 范数,每一步都要交一笔固定的衰减“租金”,必须靠这部分权重换来的损失下降才能续费。
         </p>
         <p>
           Google DeepMind(Varma 等人,2023)指出,网络里其实有两套都能把训练集答满分的候选电路,但它们的<strong>权重成本</strong>(回路效率)完全不同:
@@ -388,6 +391,21 @@
             </tbody>
           </table>
           <p class="calc-table__cap">当训练样本数 <var>D</var> 超过临界值 <var>D</var><sub>crit</sub> 时,记忆电路要交的权重衰减代价远高于泛化电路。</p>
+        </div>
+        <div class="callout callout--analogy reveal">
+          <span class="callout__title">算一笔直觉账:为什么泛化电路的权重范数更低?</span>
+          <p>
+            核心差别只有一句话:<strong>记忆电路是“每道题各占一份权重”,泛化电路是“同一组权重服务所有题”。</strong>
+            假设每道训练题都要把正确答案的得分推到 5:
+          </p>
+          <ul>
+            <li><strong>记忆电路 <var>C</var><sub>mem</sub></strong>:题与题之间没借到规律,每道题都得占一个独立的权重方向(否则互相打架),且只帮自己加分。背 100 题大致要 100 个大小约 5 的权重,总范数 ≈ √(100 × 5²) = <strong>50</strong>;背 10,000 题就要 √(10,000 × 5²) = <strong>500</strong>——题数涨 100 倍,范数按 <strong>√<var>D</var></strong> 涨 10 倍。</li>
+            <li><strong>泛化电路 <var>C</var><sub>gen</sub></strong>:一旦搭出共享规律(比如<a class="xref" href="chapter-30.html#3-权重里长出了什么-傅里叶时钟与诱导头">第 3 节</a>的傅里叶时钟电路),同一组权重对所有题都能打出 5 分。无论训练集是 500 题还是 1 万题,都不需要再撑大权重,所需范数基本维持在<strong>常数</strong>量级。</li>
+          </ul>
+          <p>
+            好比“背一整本越来越厚的乘法答案表”与“记住乘法就是连加”:表越长,前者越费劲,后者永远只有一条规则。
+            不过泛化电路不是零成本——把整套编码和读出搭起来有笔<strong>固定起步费</strong>。所以题太少(<var>D</var> &lt; <var>D</var><sub>crit</sub>)时反而是硬背更省,这正是下面反顿悟实验会发生的原因。
+          </p>
         </div>
         <p>
           为了验证模型转向泛化究竟是不是纯粹出于“省权重代价”,DeepMind 做了上面右图画的<strong>反顿悟(Ungrokking)</strong>实验:
@@ -1025,6 +1043,88 @@ while x &lt; 20:
           </li>
         </ul>
 
+        <h2>7. 回到起点:大模型和人脑到底像不像?</h2>
+        <p>
+          读到全书尾声,很多人都会冒出一个问题:<a class="xref" href="chapter-02.html#2-这个结构是怎么来的">第 2 章</a>说人工神经元是照着生物神经元抄的,
+          那今天动辄万亿参数的大模型,结构上是不是已经和人脑差不多了?
+        </p>
+        <p>
+          先把规模摆到同一张桌子上。现代神经科学估算(Herculano-Houzel 等人,2009),成年人脑大约有 <strong>860 亿个神经元</strong>——但分布很反直觉:
+          约 <strong>690 亿(80%)在小脑</strong>,主要负责运动协调与平衡;真正主管语言、推理、规划和意识的<strong>大脑皮层</strong>,其实只有约 <strong>160 亿个神经元</strong>。
+          更重要的是,拿大模型和人脑比规模时,<strong>模型的“参数量”对应的不是神经元个数,而是神经元之间的连接——突触(synapse)</strong>:
+        </p>
+        <div class="table-wrap reveal">
+          <table class="calc-table calc-table--wrap">
+            <thead><tr><th>维度</th><th>人脑</th><th>万亿级旗舰大模型(MoE)</th></tr></thead>
+            <tbody>
+              <tr><td><strong>神经元数</strong></td><td>约 860 亿(大脑皮层约 160 亿)</td><td>几十万 ~ 几百万(隐层维度 × 层数)</td></tr>
+              <tr><td><strong>连接 / 参数数</strong></td><td><strong>约 100 万亿 ~ 150 万亿个突触</strong></td><td>约 1 万亿 ~ 2 万亿参数(约人脑突触的 1%)</td></tr>
+              <tr><td><strong>连接密度</strong></td><td>极度稀疏(单神经元连几千到上万个)</td><td>层内高度稠密(全连接 / 注意力)</td></tr>
+              <tr><td><strong>单单元复杂度</strong></td><td>单个皮层锥体细胞的树突就能做非线性计算(模拟它大约要 5–8 层小网络)</td><td>单个人工神经元只是一次 <code>f(w·x + b)</code></td></tr>
+              <tr><td><strong>学习算法与数据</strong></td><td>局部可塑性 + 奖励调质;儿童听几千万词就能学会语言</td><td>全局反向传播;预训练动辄数十万亿 token</td></tr>
+              <tr><td><strong>运行功耗</strong></td><td><strong>约 20 瓦</strong>(一盏台灯)</td><td>推理千瓦级,训练兆瓦级</td></tr>
+            </tbody>
+          </table>
+          <p class="calc-table__cap">两者共享“海量可调连接 + 分布式表征”的底层思想,但工程路线大相径庭——更像是“飞机与鸟”,而非仿生复刻。</p>
+        </div>
+        <p>
+          如果顺着这张表继续追问下去,三个最自然的“为什么”恰好能把全书学过的核心机制串成一条线:
+        </p>
+
+        <h3>7.1 为什么大模型不好直接做人脑式的记忆?</h3>
+        <p>
+          本质差别在于:<strong>人脑是“边用边改突触”的在线持续学习系统,而大模型把“训练(改权重)”和“推理(用权重)”硬切成了两段。</strong>
+          想直接往大模型权重里实时写记忆,会撞上三堵墙:
+        </p>
+        <ul>
+          <li>
+            <strong>灾难性遗忘与特征叠加</strong>:正如<a class="xref" href="chapter-30.html#42-特征叠加-为什么一个神经元不等于一个概念">第 4.2 节</a>所说,模型知识不是按文件夹分格存的,而是叠加在整张共享权重矩阵里。
+            用梯度下降塞一条新记忆,顺手就会挤坏旧知识。人脑靠<strong>双记忆系统</strong>躲开这个坑:<strong>海马体</strong>像一块高稀疏度的快写草稿板,立刻记下“今天发生了什么”且互不干扰;
+            晚上<strong>睡眠重放</strong>时,再把有共性的规律慢慢蒸馏进<strong>大脑皮层</strong>(慢权重)。今天的大模型相当于“只有皮层、没有海马体”。
+          </li>
+          <li>
+            <strong>缺少精准增删改的地址</strong>:某条事实分散在大量参数里,目前连 ROME 这类专门的<a class="xref" href="chapter-30.html#5-打开黑盒的四样工具-探针修补sae-与干预">知识编辑</a>手段,连改几十上百条也很容易把其他能力改崩。
+          </li>
+          <li>
+            <strong>多用户并发的工程现实</strong>:线上模型同时服务几百万人,不可能给每个用户的每轮对话单独维护一份几百 GB 的动态权重副本并跑反向传播。
+          </li>
+        </ul>
+        <p>
+          因此现实工程用“外挂”拼出了一套替代方案:<a class="xref" href="chapter-19.html#9-kv-cache-别让自回归每步都重算前文">KV Cache</a> 充当会话内的<strong>工作记忆</strong>,
+          <a class="xref" href="chapter-22.html#21-rag-把外部知识放进上下文">RAG</a> 与 <a class="xref" href="chapter-22.html#26-agent-的工作记忆-动态压缩memory-与子-agent">Agent 外部记忆文件</a>充当可读写的“外部海马体”,主权重保持冻结。
+          学界也在探索推理期动态更新小块快权重的架构(如 Test-Time Training、神经记忆模块),但离稳定替代人脑式记忆还有距离。
+        </p>
+
+        <h3>7.2 为什么大模型不做双向与反馈回路?</h3>
+        <p>这个问题其实包含两层不同的含义:</p>
+        <ul>
+          <li>
+            <strong>序列上的“双向”(后面的词也看前面的词)</strong>:其实做过——BERT 用的就是双向注意力。
+            但生成式大模型普遍选<strong>单向(Causal)</strong>,一是因为自回归生成不能偷看未来;二是因为只有单向掩码才能复用 <a class="xref" href="chapter-19.html#9-kv-cache-别让自回归每步都重算前文">KV Cache</a>——历史词的表示永远不受后面新词影响。
+            如果做成双向,每吐出一个新词,前面所有历史词都要整段重算一遍,推理成本会直接崩盘。
+          </li>
+          <li>
+            <strong>层间的“反馈回路”(高层结果传回低层反复推敲)</strong>:人脑皮层里的自顶向下反馈连接比前馈还多。
+            大模型长期回避它,一是训练会撞回 <a class="xref" href="chapter-14.html#⑤-反向-bptt-与同一套权重梯度要相加">BPTT</a> 的老毛病(沿循环步展开反传,梯度容易消失/爆炸,每转一圈的激活值还要占显存);二是串行循环不如纯前馈那样容易吃满 GPU 的大规模矩阵并行。
+          </li>
+        </ul>
+        <p>
+          不过这条路正在悄悄回摆:大模型现在已经用两种办法把“回路”补回来了——<strong>外循环</strong>是思维链(CoT),把中间想法吐成文字再喂回输入端;
+          <strong>内循环</strong>则是<a class="xref" href="chapter-20.html#loop-架构looped-transformer-不加参数靠多转几圈变深">第 20 章的 Loop 架构</a>,让同一组 Transformer 层反复多转几圈,在潜空间里迭代思考。
+        </p>
+
+        <h3>7.3 为什么功耗差四五个数量级?(20 瓦 vs 兆瓦级)</h3>
+        <p>
+          人脑跑 100 万亿个突触只耗约 <strong>20 瓦</strong>,大模型集群却动辄千瓦到兆瓦。这四五个数量级的差距不是单一原因,而是五层物理与架构差异乘在一起的结果:
+        </p>
+        <ol>
+          <li><strong>事件驱动 + 极度稀疏</strong>:GPU 算稠密矩阵乘时几乎全片晶体管都在工作;人脑任何时刻只有约 <strong>1%–5%</strong> 的神经元在放电,没收到足够刺激就不发脉冲、几乎零功耗。<a class="xref" href="chapter-21.html#8-moe-不是每次都动用全部参数">MoE</a> 每次只激活一小部分专家,正是往稀疏计算迈出的一小步。</li>
+          <li><strong>存算一体 vs 冯·诺依曼搬运墙</strong>:GPU 里显存和计算单元是分开的,生成一个 token 要把海量权重反复从显存搬到计算核心——大部分电能其实烧在“搬数据”上(见<a class="xref" href="chapter-21.html#3-显存-第一堵墙">第 21 章显存墙</a>)。人脑的突触<strong>既是存储又是计算</strong>,权重就在计算发生的地方,根本不用来回搬运。</li>
+          <li><strong>低频低压 + 海量并行</strong>:硅芯片动态功耗大致正比于 频率 × 电压²。GPU 靠数千核心拉到 1–2 GHz、约 1 V 硬跑(<a class="xref" href="chapter-29.html#12-gpu-为海量并行而生">第 29 章</a>);人脑脉冲频率只有 <strong>1–100 Hz</strong>、电压约 0.1 V,但靠 860 亿神经元同时并发把吞吐补回来——物理上“慢而宽”天生比“快而窄”省电得多。</li>
+          <li><strong>模拟计算 vs 精确数字逻辑</strong>:GPU 用 8/16 位数字电路逐比特充放电做精确浮点;人脑靠离子通道电流与化学递质浓度做物理模拟计算,有效精度大概只有 3–4 bit、噪声很大,但一步物理过程就完成了加权求和。</li>
+          <li><strong>3D 短距布线 vs 2D 芯片集群</strong>:人脑折叠在三维球体里,平均连线极短;大模型跨芯片、跨机柜靠电信号与光模块互联,通信和散热本身就吃掉大笔电力。</li>
+        </ol>
+
         <section class="summary reveal">
           <h2>小结</h2>
           <ul>
@@ -1033,6 +1133,7 @@ while x &lt; 20:
             <li><strong>真实长出的电路</strong>:模加法自发长出圆盘旋转与多频干涉(傅里叶时钟);2 层以上 Transformer 通过 K-Composition 长出驱动上下文学习的<strong>诱导头</strong>。</li>
             <li><strong>近几年突破的前提</strong>:把 Transformer 看作共享线性总线(<strong>残差流</strong>),并理解了高维稀疏压缩下的<strong>特征叠加</strong>与多义神经元。</li>
             <li><strong>四样工具</strong>:线性探针看“有没有”,激活修补验“因果”,SAE 把压缩沙漏反过来拆出单义特征,归因图与激活引导则把观察推进到了可控干预。</li>
+            <li><strong>人脑 vs 大模型</strong>:参数量对应的是突触(约 100–150 万亿)而非神经元(约 860 亿);两者像“鸟与飞机”,在记忆双系统、反馈回路和 20 瓦存算一体功耗上走了截然不同的路线。</li>
           </ul>
         </section>
 
