@@ -41,7 +41,7 @@ PARTS = (
     ("第四部分 · 序列与 Transformer", range(16, 19)),
     ("第五部分 · 通往大模型", range(19, 23)),
     ("第六部分 · 代码实战", range(23, 26)),
-    ("第七部分 · 番外", range(26, 30)),
+    ("第七部分 · 番外", range(26, 31)),
 )
 
 
@@ -310,7 +310,7 @@ def chapter_section(key: str, content: str, appendix: bool = False) -> str:
 
 def build_print_documents() -> list[tuple[str, str, str]]:
     chapters: list[tuple[int, str, str, str]] = []
-    for num in range(30):
+    for num in range(31):
         key = f"chapter-{num:02d}"
         title, content = extract_chapter(BOOK_DIR / f"{key}.html")
         chapters.append((num, key, title, content))
@@ -373,7 +373,7 @@ def included_pdf_target(uri: str) -> tuple[str, str | None] | None:
     if not path.endswith(".html"):
         return None
     key = path[:-5]
-    if key in {f"chapter-{num:02d}" for num in range(30)} | {"glossary", "about"}:
+    if key in {f"chapter-{num:02d}" for num in range(31)} | {"glossary", "about"}:
         return key, unquote(fragment) if separator else None
     return None
 
