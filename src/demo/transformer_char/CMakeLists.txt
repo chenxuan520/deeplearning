@@ -1,5 +1,5 @@
 # cmake version
-cmake_minimum_required(VERSION 3.22.1)
+cmake_minimum_required(VERSION 3.13...3.22)
 # project name
 project(transformer_char)
 

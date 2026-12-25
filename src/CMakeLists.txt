@@ -1,5 +1,5 @@
 # cmake version
-cmake_minimum_required(VERSION 3.22.1)
+cmake_minimum_required(VERSION 3.13...3.22)
 
 if(APPLE AND (NOT CMAKE_OSX_SYSROOT OR NOT EXISTS "${CMAKE_OSX_SYSROOT}"))
 	execute_process(
@@ -20,8 +20,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Threads REQUIRED)
 
-# default is Release
-set(CMAKE_BUILD_TYPE "Debug")
+# Default to Debug only when the caller did not choose a build type, so
+# `-DCMAKE_BUILD_TYPE=Release` (build.sh / release CI) is respected.
+# Multi-config generators (Visual Studio / Xcode) ignore CMAKE_BUILD_TYPE.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+	set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build type" FORCE)
+	set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
+		"Debug" "Release" "RelWithDebInfo" "MinSizeRel")
+endif()
 
 # set check memory
 # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -fsanitize=leak -fsanitize=undefined -fno-omit-frame-pointer")

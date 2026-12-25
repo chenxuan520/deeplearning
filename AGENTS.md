@@ -369,7 +369,8 @@
   - 查找 Python include/libs 并链接它们。
 
 ### 构建类型和工具
-- `src/CMakeLists.txt` 将 `CMAKE_BUILD_TYPE` 设置为 `"Debug"`。
+- `src/CMakeLists.txt` 仅在调用方未指定时把 `CMAKE_BUILD_TYPE` 默认设为 `"Debug"`；传入 `-DCMAKE_BUILD_TYPE=Release` 等会被尊重。
+- CMake 最低版本为 3.13（`cmake_minimum_required(VERSION 3.13...3.22)`），新版 CMake 会启用到 3.22 的策略。
 - `src/build.sh` 可选地传递 `-DCMAKE_BUILD_TYPE=<value>`。
 - **clangd / LSP**: `src/CMakeLists.txt` 开启 `CMAKE_EXPORT_COMPILE_COMMANDS`；`./build.sh` 或 `cmake ..` 后会在 `src/build/compile_commands.json` 生成编译数据库，并复制到 `src/compile_commands.json` 与仓库根目录（均在 `.gitignore`，需本地生成）。根目录与 `src/.clangd` 已指向 `src/build` 作为 `CompilationDatabase`。
 
