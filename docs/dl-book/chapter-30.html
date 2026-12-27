@@ -1074,13 +1074,20 @@ while x &lt; 20:
         <h3>7.1 为什么大模型不好直接做人脑式的记忆?</h3>
         <p>
           本质差别在于:<strong>人脑是“边用边改突触”的在线持续学习系统,而大模型把“训练(改权重)”和“推理(用权重)”硬切成了两段。</strong>
-          想直接往大模型权重里实时写记忆,会撞上三堵墙:
+          想直接往大模型权重里实时写记忆,不只卡在参数够不够大,更卡在“怎么用、怎么改”的四堵墙上:
         </p>
         <ul>
           <li>
-            <strong>灾难性遗忘与特征叠加</strong>:正如<a class="xref" href="chapter-30.html#42-特征叠加-为什么一个神经元不等于一个概念">第 4.2 节</a>所说,模型知识不是按文件夹分格存的,而是叠加在整张共享权重矩阵里。
-            用梯度下降塞一条新记忆,顺手就会挤坏旧知识。人脑靠<strong>双记忆系统</strong>躲开这个坑:<strong>海马体</strong>像一块高稀疏度的快写草稿板,立刻记下“今天发生了什么”且互不干扰;
-            晚上<strong>睡眠重放</strong>时,再把有共性的规律慢慢蒸馏进<strong>大脑皮层</strong>(慢权重)。今天的大模型相当于“只有皮层、没有海马体”。
+            <strong>极限压缩 + 全员“大锅饭” vs 冗余空间 + 分区稀疏</strong>:正如<a class="xref" href="chapter-30.html#42-特征叠加-为什么一个神经元不等于一个概念">第 4.2 节</a>所说,模型把海量知识极限压进共享矩阵,同一个参数往往身兼数职;
+            稠密(Dense)模型每次前向几乎全员参与,硬塞新记忆必然把旧知识挤变形。
+            人脑除了突触冗余大得多,还有清晰的<strong>物理功能分区</strong>(运动走小脑与基底节,语言与算术各有侧重脑区)和极度稀疏激活,新学一个口癖压根碰不到管骑车和算术的那片突触;
+            再加上<strong>海马体</strong>当高稀疏度快写草稿板、晚上<strong>睡眠重放</strong>再把规律慢慢蒸馏进<strong>大脑皮层</strong>(双记忆系统),今天的大模型相当于“只有皮层、没有海马体”。
+          </li>
+          <li>
+            <strong>全局“连坐”反传、权重一样软 vs 局部更新、老突触“上锁”</strong>:神经网络的反向传播是全局连坐——哪怕只想让回答结尾多带一个语气词,梯度也会从末层一路倒推回第一层,
+            把沿途核心老权重和边缘权重按同一个学习率一起晃动。人脑改突触则是局部的,且学稳的老技能(骑车、算术、母语)对应的突触会被生化机制保护固化(学名<strong>元可塑性 Metaplasticity</strong>),
+            新记忆优先去找空闲突触;睡眠研究中的<strong>突触稳态下调假说(Synaptic Homeostasis)</strong>还指出,大脑会在睡眠中整体压低白天被过度刺激的突触,防止某段新习惯霸占全脑。
+            因此人脑也会忘,但那是局部、渐进的<strong>“慢衰”</strong>,而不是无约束微调那样一夜踩平旧能力的<strong>“雪崩”</strong>。
           </li>
           <li>
             <strong>缺少精准增删改的地址</strong>:某条事实分散在大量参数里,目前连 ROME 这类专门的<a class="xref" href="chapter-30.html#5-打开黑盒的四样工具-探针修补sae-与干预">知识编辑</a>手段,连改几十上百条也很容易把其他能力改崩。
@@ -1089,10 +1096,20 @@ while x &lt; 20:
             <strong>多用户并发的工程现实</strong>:线上模型同时服务几百万人,不可能给每个用户的每轮对话单独维护一份几百 GB 的动态权重副本并跑反向传播。
           </li>
         </ul>
+        <div class="callout callout--note reveal">
+          <span class="callout__title">一句话对比:防遗忘靠的是“分区”和“锁”</span>
+          <p>
+            <strong>人脑防遗忘</strong> = 超大冗余 + 物理分区稀疏 + 局部上锁与稳态 + 双记忆系统;<br />
+            <strong>传统大模型易遗忘</strong> = 极限压缩 + 全员共用参数 + 全局连坐更新。
+          </p>
+        </div>
         <p>
-          因此现实工程用“外挂”拼出了一套替代方案:<a class="xref" href="chapter-19.html#9-kv-cache-别让自回归每步都重算前文">KV Cache</a> 充当会话内的<strong>工作记忆</strong>,
-          <a class="xref" href="chapter-22.html#21-rag-把外部知识放进上下文">RAG</a> 与 <a class="xref" href="chapter-22.html#26-agent-的工作记忆-动态压缩memory-与子-agent">Agent 外部记忆文件</a>充当可读写的“外部海马体”,主权重保持冻结。
-          学界也在探索推理期动态更新小块快权重的架构(如 Test-Time Training、神经记忆模块),但离稳定替代人脑式记忆还有距离。
+          因此现实工程走了两条补课路线:
+          <strong>① 外挂“海马体”</strong>——主权重保持冻结,<a class="xref" href="chapter-19.html#9-kv-cache-别让自回归每步都重算前文">KV Cache</a> 充当会话内的<strong>工作记忆</strong>,
+          <a class="xref" href="chapter-22.html#21-rag-把外部知识放进上下文">RAG</a> 与 <a class="xref" href="chapter-22.html#26-agent-的工作记忆-动态压缩memory-与子-agent">Agent 外部记忆文件</a>充当可读写的外部记忆(学界也在试 Test-Time Training、神经记忆等推理期快权重架构)。
+          <strong>② 给权重补“分区”和“锁”</strong>——微调时最常用的工程止痛药是<strong>经验回放(Experience Replay)</strong>,即按比例混入旧数据一起训(<a class="xref" href="chapter-20.html#②-指令微调sft-把博学调教成听话">第 20 章</a>与<a class="xref" href="chapter-24.html#7-第六步--后训练-用-221-条问答把续写模型调成问答模型">第 24 章</a>的 SFT 都提过);
+          而借鉴人脑、不靠反复刷旧题的思路,则是用 <strong>EWC(弹性权重固化)</strong>给重要旧权重上锁、用 <strong>KL 约束</strong>限制模型“别偏离昨天的自己太远”(<a class="xref" href="chapter-12.html#ppo-别一次更新迈太大">第 12 章</a>)、
+          用低秩 LoRA 隔离或温和权重融合控制改动带宽,以及在架构上用 <a class="xref" href="chapter-21.html#8-moe-不是每次都动用全部参数">MoE</a> 模仿分区稀疏激活。
         </p>
 
         <h3>7.2 为什么大模型不做双向与反馈回路?</h3>
