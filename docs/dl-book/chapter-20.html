@@ -1522,8 +1522,94 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
         </ul>
 
         <h4>两个最容易卡住的问题:喂回去的是什么?怎么知道“想透了”?</h4>
+        <div class="figure reveal">
+          <div class="diagram">
+            <svg viewBox="0 0 760 328" role="img" aria-label="Looped Transformer 信息流图：输入经 Embedding 变成 [n, d]，在进 LM Head 之前在共享 Blocks 内部循环 K 圈，满足停机条件后才最后一次经过 LM Head 输出 [n, V] 词概率">
+              <defs>
+                <marker id="lfArrG" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#8ef0d1" />
+                </marker>
+                <marker id="lfArrB" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#6ac3ff" />
+                </marker>
+                <marker id="lfArrY" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                  <path d="M0,0 L7,4 L0,8 Z" fill="#ffcf72" />
+                </marker>
+              </defs>
+              <text x="380" y="24" text-anchor="middle" fill="#eef4ff" font-size="14.5" font-weight="700">Looped Transformer 信息流：在进 LM Head 之前折返（全程保持 [n, d]）</text>
+
+              <!-- 入口：输入 token & Embedding -->
+              <rect x="10" y="88" width="76" height="44" rx="8" fill="rgba(106,195,255,0.12)" stroke="#6ac3ff" stroke-width="1.4" />
+              <text x="48" y="107" text-anchor="middle" fill="#eef4ff" font-size="11.5" font-weight="700">输入 token</text>
+              <text x="48" y="123" text-anchor="middle" fill="#8499bd" font-size="10">原始文本</text>
+              <line x1="86" y1="110" x2="104" y2="110" stroke="#6ac3ff" stroke-width="1.8" marker-end="url(#lfArrB)" />
+
+              <rect x="107" y="88" width="82" height="44" rx="8" fill="rgba(106,195,255,0.16)" stroke="#6ac3ff" stroke-width="1.4" />
+              <text x="148" y="107" text-anchor="middle" fill="#eef4ff" font-size="11.5" font-weight="700">Embedding</text>
+              <text x="148" y="123" text-anchor="middle" fill="#9fd6ff" font-size="10">x_embed [n, d]</text>
+              <line x1="189" y1="110" x2="225" y2="110" stroke="#6ac3ff" stroke-width="1.8" marker-end="url(#lfArrB)" />
+
+              <!-- 潜空间内循环虚线区 -->
+              <rect x="206" y="44" width="340" height="176" rx="14" fill="rgba(142,240,209,0.05)" stroke="#8ef0d1" stroke-width="1.5" stroke-dasharray="6 4" />
+              <text x="376" y="63" text-anchor="middle" fill="#8ef0d1" font-size="11" font-weight="700">潜空间内循环（不进 LM Head · 不变词概率 · 始终 [n, d]）</text>
+
+              <!-- 加法注入点 -->
+              <circle cx="242" cy="110" r="14" fill="rgba(142,240,209,0.16)" stroke="#8ef0d1" stroke-width="1.6" />
+              <text x="242" y="115" text-anchor="middle" fill="#eef4ff" font-size="15" font-weight="700">+</text>
+              <text x="242" y="87" text-anchor="middle" fill="#9fd6ff" font-size="9.5">注入 x_embed</text>
+              <line x1="256" y1="110" x2="275" y2="110" stroke="#8ef0d1" stroke-width="1.8" marker-end="url(#lfArrG)" />
+
+              <!-- 共享 Transformer Blocks -->
+              <rect x="278" y="80" width="144" height="60" rx="10" fill="rgba(142,240,209,0.16)" stroke="#8ef0d1" stroke-width="1.8" />
+              <text x="350" y="101" text-anchor="middle" fill="#eef4ff" font-size="12" font-weight="700">共享 Blocks (权重 θ)</text>
+              <text x="350" y="117" text-anchor="middle" fill="#b6c5e1" font-size="10.5">Self-Attention + FFN</text>
+              <text x="350" y="132" text-anchor="middle" fill="#8ef0d1" font-size="10">进 [n, d] → 出 [n, d]</text>
+
+              <!-- 指向停机判断 -->
+              <line x1="422" y1="110" x2="452" y2="110" stroke="#8ef0d1" stroke-width="1.8" marker-end="url(#lfArrG)" />
+              <text x="437" y="101" text-anchor="middle" fill="#eef4ff" font-size="10.5">h^(k)</text>
+
+              <!-- 停机判断 -->
+              <rect x="455" y="83" width="82" height="54" rx="10" fill="rgba(255,207,114,0.14)" stroke="#ffcf72" stroke-width="1.5" />
+              <text x="496" y="102" text-anchor="middle" fill="#ffdf95" font-size="11.5" font-weight="700">停机判断</text>
+              <text x="496" y="117" text-anchor="middle" fill="#eef4ff" font-size="9.5">k = K 或</text>
+              <text x="496" y="130" text-anchor="middle" fill="#eef4ff" font-size="9.5">Δh&lt;ε / p_halt?</text>
+
+              <!-- 循环返回线 -->
+              <path d="M496 137 L496 174 L242 174 L242 127" fill="none" stroke="#8ef0d1" stroke-width="2" marker-end="url(#lfArrG)" />
+              <rect x="272" y="162" width="194" height="22" rx="11" fill="#0d172a" stroke="#8ef0d1" stroke-width="1" />
+              <text x="369" y="177" text-anchor="middle" fill="#8ef0d1" font-size="10.5">未停：h^(k) 直接喂回下一圈</text>
+              <text x="376" y="208" text-anchor="middle" fill="#b7adff" font-size="10">训练反向传播：沿 K 圈展开（同 RNN BPTT），每圈对 θ 的梯度累加</text>
+
+              <!-- 停机出口 -->
+              <line x1="537" y1="110" x2="588" y2="110" stroke="#ffcf72" stroke-width="2" marker-end="url(#lfArrY)" />
+              <text x="568" y="100" text-anchor="middle" fill="#ffdf95" font-size="10" font-weight="700">停机</text>
+              <text x="568" y="125" text-anchor="middle" fill="#b6c5e1" font-size="9.5">h^(K)</text>
+
+              <!-- LM Head + Softmax -->
+              <rect x="591" y="83" width="84" height="54" rx="9" fill="rgba(255,207,114,0.16)" stroke="#ffcf72" stroke-width="1.5" />
+              <text x="633" y="102" text-anchor="middle" fill="#eef4ff" font-size="11.5" font-weight="700">LM Head</text>
+              <text x="633" y="117" text-anchor="middle" fill="#b6c5e1" font-size="10">+ Softmax</text>
+              <text x="633" y="130" text-anchor="middle" fill="#ffdf95" font-size="9.5">仅最后跑 1 次</text>
+
+              <line x1="675" y1="110" x2="690" y2="110" stroke="#ffcf72" stroke-width="1.8" marker-end="url(#lfArrY)" />
+
+              <!-- 词概率输出 -->
+              <rect x="693" y="88" width="57" height="44" rx="8" fill="rgba(139,123,255,0.18)" stroke="#8b7bff" stroke-width="1.5" />
+              <text x="721" y="107" text-anchor="middle" fill="#eef4ff" font-size="11" font-weight="700">词概率</text>
+              <text x="721" y="123" text-anchor="middle" fill="#b7adff" font-size="10">[n, V]</text>
+
+              <!-- 底部对比条：CoT 外循环 -->
+              <rect x="12" y="236" width="736" height="78" rx="10" fill="rgba(255,207,114,0.06)" stroke="#46587a" stroke-width="1.2" />
+              <text x="28" y="256" fill="#ffdf95" font-size="11.5" font-weight="700">对比 · 外循环（思维链 CoT）必须先穿过 LM Head 变成文字再重读：</text>
+              <text x="28" y="278" fill="#eef4ff" font-size="11">词概率 [n, V]  ──▶  抽签挑 1 个离散词（压成 ~16 bit）  ──▶  拼到句子末尾  ──▶  重查 Embedding 变回 [n, d]  ──▶  再跑下一轮</text>
+              <text x="28" y="300" fill="#8499bd" font-size="10.5">内循环把整张 d 维连续向量无损喂回自己（不吐字）；外循环则把思路写到“纸”上再读回来，人类可读但带宽受词表限制。</text>
+            </svg>
+          </div>
+          <p class="figure__cap">看清 <code>[n, d]</code> 与 <code>[n, V]</code> 的分界线：LM Head 只在停机后跑一次，循环体内部全程流动的是隐藏向量 <code>h</code>，不是词概率。</p>
+        </div>
         <p>
-          初次接触 Loop 架构,几乎所有人都会卡在两个直觉问题上:
+          顺着上面这张图,初次接触 Loop 架构时最容易卡住的两个直觉问题一下子就通了:
         </p>
         <ul>
           <li>
@@ -1544,6 +1630,29 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
             <strong>人类怎么判断它是“真想透了”还是“原地空转/想歪了”?</strong>
             工程师会用<strong>逐圈提前读出(Logit Lens)</strong>把每圈的 <code>h<sup>(k)</sup></code> 分别送进 LM Head,观察正确答案概率是稳步上升并企稳(良性收敛),还是先升后降(<strong>过思考漂移</strong>);
             同时盯紧 <code>Δh</code> 曲线是否衰减而非震荡,并在工程上永远设一道<strong>硬上限 <var>K</var><sub>max</sub></strong> 兜底,防止碰到无解题陷入死循环。(有趣的是,人脑拍板也有几乎同款的“证据撞阈值就停”机制,见<a class="xref" href="chapter-30.html#72-为什么大模型不做双向与反馈回路">第 30 章 §7.2</a>。)
+          </li>
+        </ul>
+
+        <h4>那它怎么训练?和普通 Transformer 一样吗?</h4>
+        <p>
+          <strong>大框架完全一样</strong>——依然是自监督“预测下一个 token” + 交叉熵损失 + 反向传播 + AdamW,不需要换优化器。
+          核心差别只有一个:前向把同一套权重 <var>θ</var> 跑了 <var>K</var> 圈,反向传播时就像<a class="xref" href="chapter-14.html#⑤-反向-bptt-与同一套权重梯度要相加">第 14 章 RNN 的 BPTT</a>那样沿 <var>K</var> 圈一路展开往回传,<strong>每一圈对共享权重算出的梯度全部累加到同一份 <code>∇θ</code> 上</strong>,最后只更新这一套共享权重。
+        </p>
+        <p>
+          不过把同一套层循环展开,会撞上三个普通 Transformer 没那么痛的坑,因此实际训练通常要配三招专门技巧:
+        </p>
+        <ul>
+          <li>
+            <strong>截断反传(Truncated BPTT)防显存爆炸与梯度失控</strong>:如果把 32 圈的中间激活值全留着反传,显存成倍飙升、梯度连乘也容易消失或爆炸。
+            像 Huginn-3.5B 等模型的实用做法是:前 <var>K</var> − <var>m</var> 圈不建计算图(<code>no_grad</code> 纯前向推进状态),<strong>只对最后 <var>m</var> 圈(如最后 4–8 圈)反向传播</strong>,再配合激活重计算,把显存和梯度都稳住。
+          </li>
+          <li>
+            <strong>随机采样循环圈数(Random Recurrence)防“踩点交卷”</strong>:如果训练时每次都写死 <var>K</var> = 8,模型就会把算法学成“恰好第 8 圈才拼出答案的定时流水线”,推理时多转一圈反而掉点(下面 GPU 实测实验台就能亲眼看到)。
+            因此训练时常对每个 batch 随机抽一个圈数 <var>K</var>(例如从对数正态或泊松分布里采样),让模型不知道哪一圈会被突然“收卷”,被迫学会<strong>每多转一圈都把答案往更稳的方向精炼一点</strong>。
+          </li>
+          <li>
+            <strong>多圈联合监督(Deep Supervision)顺手训出刹车头</strong>:不只对最后一圈 <code>h<sup>(K)</sup></code> 算交叉熵,而是把每一圈的 <code>h<sup>(k)</sup></code> 都接同一个 LM Head 算损失,再按权重(或停机概率 <code>p<sub>halt</sub><sup>(k)</sup></code>)加权求和
+            <code>L = Σ w<sub>k</sub> · CE(LMHead(h<sup>(k)</sup>), y)</code>,叠加上步数惩罚项(PonderNet / Ouro 思路)。这样早圈也有直接梯度、不会偷懒,还能把上面的“刹车头”一起训出来。
           </li>
         </ul>
 
