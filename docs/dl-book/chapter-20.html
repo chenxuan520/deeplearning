@@ -1360,6 +1360,27 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <strong>这道题继续推演带来的正确率收益,值不值得多花这些 token。</strong>
           这也是为什么高 effort 往往更强但更慢、更贵,而且不是所有问题都会明显受益。
         </p>
+        <div class="callout callout--tip reveal">
+          <span class="callout__title">落到服务端与解码器里,“关 / 限 / 催”思考具体怎么实现?</span>
+          <p>
+            上面的 RL 档位训练是<strong>软控</strong>——让模型从吐出第一个字就主动切进“速算”或“深算”风格;实际线上系统还会配合三招非常巧妙的<strong>解码期硬控</strong>:
+          </p>
+          <ul>
+            <li>
+              <strong>彻底关闭思考(如 Qwen3 <code>/no_think</code>)→ 后台预填空思考块</strong>:服务端发给模型续写前,偷偷在助手开头预先拼好一段已经闭合的空块
+              <code>&lt;|assistant|&gt;&lt;think&gt;\n\n&lt;/think&gt;</code>。模型接手一看“自己已经 <code>&lt;/think&gt;</code> 想完了”,便直接跳过思考、开口给最终答案,零额外训练成本。
+            </li>
+            <li>
+              <strong>精确卡死预算(如 <code>thinking_budget</code>)→ 解码器硬插 <code>&lt;/think&gt;</code></strong>:推理引擎逐字数着 <code>&lt;think&gt;</code> 里的 token 数,一旦撞到预算上限就屏蔽其他候选,强行塞入一个 <code>&lt;/think&gt;</code>(有的系统还会先补一句“时间到,请直接给结论”),迫使模型立刻收口作答。但纯硬截断容易把推演掐在半腰,所以才需要和上面的 RL 档位训练配合。
+            </li>
+            <li>
+              <strong>反向催它多想一会儿(Budget Forcing,如斯坦福 s1 论文)</strong>:模型刚准备吐 <code>&lt;/think&gt;</code> 交卷时,解码器把结束符拦下来、强行替它塞进一个 <code>"Wait"</code>,就能把模型硬生生拉回去再验算一轮。
+            </li>
+          </ul>
+          <p>
+            (而下面要讲的<a class="xref" href="chapter-20.html#loop-架构looped-transformer-不加参数靠多转几圈变深">Loop 架构</a>还多了一根纯物理旋钮——不用去拦截文字,直接调节潜空间循环圈数 <var>K</var>。)
+          </p>
+        </div>
 
         <h3 data-level="optional">GRPO:不请“评论家”,让同一题的几个答案互相比</h3>
         <p>
@@ -1497,6 +1518,32 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <li>
             <strong>用更小参数撬动更深推理 + 按难度早停</strong>:
             解耦参数量与深度后,几 B 物理参数的模型循环数圈就能逼近大得多的传统模型的多步推导深度,并可配门控(Adaptive Computation)做到简单题早停、难题多转几圈。
+          </li>
+        </ul>
+
+        <h4>两个最容易卡住的问题:喂回去的是什么?怎么知道“想透了”?</h4>
+        <p>
+          初次接触 Loop 架构,几乎所有人都会卡在两个直觉问题上:
+        </p>
+        <ul>
+          <li>
+            <strong>喂回去的根本不是“词概率”,而是进 LM Head 之前的隐藏向量 <var>h</var></strong>:
+            把大模型拆成三段看形状就明白了——<code>Embedding</code> 把词变成 <code>[n, d]</code>;中间的 <code>Transformer Blocks</code> <strong>吃进去是 <code>[n, d]</code>,吐出来还是 <code>[n, d]</code></strong>;
+            只有最末尾的 <code>LM Head + Softmax</code> 才会把它投影成 <code>[n, V]</code>(比如 10 万个词的概率)。
+            Loop 架构在<strong>进 LM Head 之前</strong>就直接把 <code>h<sup>(k)</sup></code> 塞回同一套 Block,全程都在 <code>d</code> 维连续隐空间里折返,转完最后一圈才交给 LM Head 翻译成词概率;
+            而外循环 CoT 则是真走完 LM Head、按概率抽签挑出 <strong>1 个离散词</strong>贴回句子末尾,再查 Embedding 表变回 <code>d</code> 维向量重新跑。(顺带一提,前沿里的 Coconut / Soft Thinking 也在尝试折中:不硬挑 1 个词,而是直接把末层隐状态或概率加权平均的嵌入 <code>Σ p<sub>i</sub>·E<sub>i</sub></code> 当作下一个“思考 token”喂回去。)
+          </li>
+          <li>
+            <strong>模型怎么知道转几圈该停?(自适应计算 Adaptive Computation)</strong>:目前主要有四种停机策略——
+            ① <strong>固定圈数 <var>K</var></strong>(最简单,GPU 批处理整齐,但简单题浪费算力、难题可能不够);
+            ② <strong>状态收敛早停</strong>(监测相邻两圈的隐状态变化 <code>Δh = ‖h<sup>(k)</sup> − h<sup>(k−1)</sup>‖</code>,或两圈输出分布的 KL 散度跌破阈值就停,如 Huginn-3.5B);
+            ③ <strong>置信度 / 熵早停</strong>(每圈偷跑一次 LM Head,发现第一名概率极高、熵很低说明已经笃定,立刻停);
+            ④ <strong>专门学一个“刹车头”</strong>(ACT / PonderNet 风格:挂一个极小线性层输出停机概率 <code>p<sub>halt</sub></code>,训练时每多转一圈收一笔“时间税”,逼模型学会简单题 1 圈刹车、难题多转几圈)。
+          </li>
+          <li>
+            <strong>人类怎么判断它是“真想透了”还是“原地空转/想歪了”?</strong>
+            工程师会用<strong>逐圈提前读出(Logit Lens)</strong>把每圈的 <code>h<sup>(k)</sup></code> 分别送进 LM Head,观察正确答案概率是稳步上升并企稳(良性收敛),还是先升后降(<strong>过思考漂移</strong>);
+            同时盯紧 <code>Δh</code> 曲线是否衰减而非震荡,并在工程上永远设一道<strong>硬上限 <var>K</var><sub>max</sub></strong> 兜底,防止碰到无解题陷入死循环。(有趣的是,人脑拍板也有几乎同款的“证据撞阈值就停”机制,见<a class="xref" href="chapter-30.html#72-为什么大模型不做双向与反馈回路">第 30 章 §7.2</a>。)
           </li>
         </ul>
 
