@@ -1702,8 +1702,8 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
             我们直接拿本仓库 C++ <code>mini_lm</code> 在<strong>《三国演义》</strong>语料(同配置 <code>d=32, ffn=128, ctx=16</code>)上实测了 Standard 与 Looped 的差距,结果非常诚实地印证了上面的权衡:
           </p>
           <ul>
-            <li><strong>12 万字大样本(非过拟合区,5 轮)</strong>:<code>Standard 1L (K=1)</code> 未见验证集 PPL 为 <strong>219.6</strong>,略优于同参数的 <code>Looped 1L × 2</code>(230.4)与 <code>Looped 1L × 3</code>(229.4)——说明在吃搭配记忆的纯语言建模上,循环确实“零知识扩容”;不过同样有效深度 3 下,<code>Looped 1L × 3</code> 靠每圈输入注入大幅领先难以收敛的 3 层 Post-LN <code>Standard 3L</code>(349.6)。</li>
-            <li><strong>2.4 万字小样本(过拟合区,10 轮)</strong>:<code>Standard 1L</code> 训练集背到 PPL 29.7、验证集反弹到 601.9;同参数的 <code>Looped 1L × 3</code> 因权重共享自带正则化,验证集 PPL 压低到 <strong>481.5</strong>(降约 20%)。</li>
+            <li><strong>12 万字大样本(非过拟合区,5 轮)</strong>:<code>Standard 1L (K=1)</code> 未见验证集 PPL 为 <strong>213.2</strong>,略优于同参数的 <code>Looped 1L × 2</code>(221.0)与 <code>Looped 1L × 3</code>(215.9)——说明在吃搭配记忆的纯语言建模上,循环确实“零知识扩容”;不过同样有效深度 3 下,<code>Looped 1L × 3</code> 靠每圈输入注入大幅领先难以收敛的 3 层 Post-LN <code>Standard 3L</code>(358.1)。</li>
+            <li><strong>2.4 万字小样本(过拟合区,10 轮)</strong>:<code>Standard 1L</code> 训练集背到 PPL 22.8、验证集反弹到 521.6;同参数的 <code>Looped 1L × 2/3</code> 因权重共享自带温和正则化,验证集 PPL 略降至 <strong>492.8 / 494.0</strong>(降约 5.5%)。</li>
           </ul>
         </div>
 
