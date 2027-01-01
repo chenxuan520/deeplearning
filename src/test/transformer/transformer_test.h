@@ -16,6 +16,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <limits>
 #include <vector>
 
 using namespace std;
@@ -1141,22 +1143,123 @@ TEST(TransformerTest, LoopedTransformerLMTrainingTraceAndEarlyStop) {
   MUST_TRUE(trunc_after < trunc_before,
             "truncated BPTT looped LM should reduce loss");
 
-  // 4. Save / load roundtrip preserves loop config and predictions
+  // 4. Save / load roundtrip preserves non-default loop config and predictions
   const string loop_param_path = "looped_lm_roundtrip.test.param";
   DEFER([=]() { remove(loop_param_path.c_str()); });
-  MUST_EQUAL(MiniTransformerLMLoader::ExportModelToFile(lm_seq, loop_param_path),
-             MiniTransformerLMLoader::SUCCESS);
+  MiniTransformerLM lm_nondef;
+  auto nondef_cfg = make_cfg(4, 2, 2);
+  nondef_cfg.loop_inject_input_ = false;
+  nondef_cfg.early_stop_delta_ = 0.05;
+  MUST_EQUAL(lm_nondef.Init(nondef_cfg), MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(
+      MiniTransformerLMLoader::ExportModelToFile(lm_nondef, loop_param_path),
+      MiniTransformerLMLoader::SUCCESS);
   MiniTransformerLM lm_loaded;
   MUST_EQUAL(
       MiniTransformerLMLoader::ImportModelFromFile(lm_loaded, loop_param_path),
       MiniTransformerLMLoader::SUCCESS);
-  MUST_EQUAL(lm_loaded.loop_num(), lm_seq.loop_num());
-  MUST_EQUAL(lm_loaded.loop_inject_input(), lm_seq.loop_inject_input());
-  MUST_EQUAL(lm_loaded.min_train_loops(), lm_seq.min_train_loops());
-  double loss_loaded = 0.0;
-  MUST_EQUAL(
-      lm_loaded.CalcNextTokenLoss(inputs, targets, loss_loaded, ignore_prefix),
-      MiniTransformerLM::SUCCESS);
-  MUST_TRUE(fabs(loss_loaded - loss_after) < 1e-12,
+  MUST_EQUAL(lm_loaded.loop_num(), 4);
+  MUST_EQUAL(lm_loaded.loop_inject_input(), false);
+  MUST_EQUAL(lm_loaded.truncated_bptt_steps(), 2);
+  MUST_EQUAL(lm_loaded.min_train_loops(), 2);
+  MUST_TRUE(fabs(lm_loaded.early_stop_delta() - 0.05) < 1e-12,
+            "loaded early_stop_delta should match exported model");
+  double loss_nondef = 0.0, loss_loaded = 0.0;
+  MUST_EQUAL(lm_nondef.CalcNextTokenLoss(inputs, targets, loss_nondef,
+                                         ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_loaded.CalcNextTokenLoss(inputs, targets, loss_loaded,
+                                         ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_TRUE(fabs(loss_loaded - loss_nondef) < 1e-12,
             "loaded looped LM loss should match exported model");
+
+  // 5. Validation rejects invalid loop configs without leaving half-mutated state
+  {
+    auto bad_enc = make_cfg(3, 0, 0);
+    bad_enc.backbone_type_ = MiniTransformerLM::BACKBONE_ENCODER;
+    MiniTransformerLM lm_bad;
+    MUST_EQUAL(lm_bad.Init(bad_enc), MiniTransformerLM::INVALID_DATA);
+    MUST_EQUAL(lm_bad.vocab_size(), 0);
+  }
+  {
+    auto bad_min = make_cfg(2, 3, 0);
+    MiniTransformerLM lm_bad;
+    MUST_EQUAL(lm_bad.Init(bad_min), MiniTransformerLM::INVALID_DATA);
+    MUST_EQUAL(lm_bad.vocab_size(), 0);
+  }
+  {
+    auto bad_k = make_cfg(0, 0, 0);
+    MiniTransformerLM lm_bad;
+    MUST_EQUAL(lm_bad.Init(bad_k), MiniTransformerLM::INVALID_DATA);
+    MUST_EQUAL(lm_bad.vocab_size(), 0);
+  }
+  // Post-init setters maintain min_train_loops <= loop_num and finite delta
+  {
+    MiniTransformerLM lm_set;
+    MUST_EQUAL(lm_set.Init(make_cfg(4, 3, 0)), MiniTransformerLM::SUCCESS);
+    lm_set.set_loop_num(2);
+    MUST_EQUAL(lm_set.min_train_loops(), 2);
+    lm_set.set_min_train_loops(9);
+    MUST_EQUAL(lm_set.min_train_loops(), 2);
+    lm_set.set_early_stop_delta(std::numeric_limits<double>::quiet_NaN());
+    MUST_TRUE(lm_set.early_stop_delta() == 0.0, "NaN delta must clamp to 0");
+  }
+  // Truncated/malformed MTLMLP1 trailer must be rejected by loader
+  {
+    const string bad_param_path = "looped_lm_bad_trailer.test.param";
+    DEFER([=]() { remove(bad_param_path.c_str()); });
+    MUST_EQUAL(
+        MiniTransformerLMLoader::ExportModelToFile(lm_nondef, bad_param_path),
+        MiniTransformerLMLoader::SUCCESS);
+    std::ofstream ofs(bad_param_path, std::ios::binary | std::ios::app);
+    ofs.put('X');
+    ofs.close();
+    MiniTransformerLM lm_bad_load;
+    MUST_EQUAL(MiniTransformerLMLoader::ImportModelFromFile(lm_bad_load,
+                                                            bad_param_path),
+               MiniTransformerLMLoader::INPORT_ERROR);
+  }
+
+  // 6. Inference early_stop_delta must not interfere with training
+  {
+    MiniTransformerLM lm_no_es, lm_with_es;
+    auto cfg_no_es = make_cfg(3, 2, 0);
+    auto cfg_with_es = cfg_no_es;
+    cfg_with_es.early_stop_delta_ = 1e6;
+    MUST_EQUAL(lm_no_es.Init(cfg_no_es), MiniTransformerLM::SUCCESS);
+    MUST_EQUAL(lm_with_es.Init(cfg_with_es), MiniTransformerLM::SUCCESS);
+    MUST_EQUAL(lm_no_es.TrainNextTokenBatch(inputs, targets, 8, nullptr, 5,
+                                            0.01, nullptr, nullptr,
+                                            ignore_prefix),
+               MiniTransformerLM::SUCCESS);
+    MUST_EQUAL(lm_with_es.TrainNextTokenBatch(inputs, targets, 8, nullptr, 5,
+                                              0.01, nullptr, nullptr,
+                                              ignore_prefix),
+               MiniTransformerLM::SUCCESS);
+    lm_with_es.set_early_stop_delta(0.0);
+    double l1 = 0.0, l2 = 0.0;
+    MUST_EQUAL(lm_no_es.CalcNextTokenLoss(inputs, targets, l1, ignore_prefix),
+               MiniTransformerLM::SUCCESS);
+    MUST_EQUAL(lm_with_es.CalcNextTokenLoss(inputs, targets, l2, ignore_prefix),
+               MiniTransformerLM::SUCCESS);
+    MUST_TRUE(fabs(l1 - l2) < 1e-12,
+              "early_stop_delta must not alter training updates");
+  }
+
+  // 7. block_num == 0 with loop_num > 1 and AppendBlock inherits use_layer_norm
+  {
+    auto zero_b = make_cfg(3, 0, 0);
+    zero_b.block_num_ = 0;
+    zero_b.use_layer_norm_ = false;
+    MiniTransformerLM lm_zero;
+    MUST_EQUAL(lm_zero.Init(zero_b), MiniTransformerLM::SUCCESS);
+    double l0 = 0.0;
+    MUST_EQUAL(lm_zero.CalcNextTokenLoss(inputs, targets, l0, ignore_prefix),
+               MiniTransformerLM::SUCCESS);
+    MUST_EQUAL(lm_zero.AppendBlock(MiniTransformerLM::APPEND_ZERO_RESIDUAL),
+               MiniTransformerLM::SUCCESS);
+    MUST_TRUE(!lm_zero.decoder().blocks()[0].use_layer_norm(),
+              "AppendBlock should inherit use_layer_norm=false");
+  }
 }

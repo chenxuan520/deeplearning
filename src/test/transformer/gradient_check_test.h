@@ -317,4 +317,76 @@ TEST(GradientCheck, LoopedTransformerDecoderInputAndSharedWeights) {
               "looped decoder shared weight BPTT gradient mismatch, err=" +
                   std::to_string(max_w_err));
   }
+
+  // 3. Truncated BPTT (last 1 of 3 loops):
+  //    - inject_input=false => grad_input must be identically zero (detached)
+  //    - inject_input=true  => grad_input matches single-loop derivative wrt
+  //      x_embed injected at the final loop while treating h^(2) as constant.
+  {
+    const auto input = GradCheckRandomMatrix(seq_len, dim, 5);
+    const auto projection = GradCheckRandomMatrix(seq_len, dim, 6);
+
+    deeplearning::TransformerDecoder dec_no_inj;
+    dec_no_inj.set_random_seed(11);
+    MUST_TRUE(dec_no_inj.Init(block_num, dim, head_num, feed_forward_dim) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "truncated decoder init failed");
+    dec_no_inj.set_loop_num(loop_num);
+    dec_no_inj.set_loop_inject_input(false);
+    dec_no_inj.set_truncated_bptt_steps(1);
+    GradCheckMatrix out, grad_x;
+    MUST_TRUE(dec_no_inj.Forward(input, out) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "truncated forward failed");
+    dec_no_inj.ClearGradients();
+    MUST_TRUE(dec_no_inj.BackwardAccumulate(projection, grad_x) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "truncated backward failed");
+    double max_abs = 0.0;
+    for (const auto &row : grad_x) {
+      for (double v : row) {
+        max_abs = std::max(max_abs, std::fabs(v));
+      }
+    }
+    MUST_TRUE(max_abs == 0.0,
+              "truncated BPTT without input injection must zero grad_input");
+
+    // Early-stopped ForwardLooped (halts at loop 2 of 4) matches exact 2-loop grad
+    deeplearning::TransformerDecoder dec_es, dec_ref;
+    dec_es.set_random_seed(11);
+    dec_ref.set_random_seed(11);
+    MUST_TRUE(dec_es.Init(block_num, dim, head_num, feed_forward_dim) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "early-stop decoder init failed");
+    MUST_TRUE(dec_ref.Init(block_num, dim, head_num, feed_forward_dim) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "ref decoder init failed");
+    dec_es.set_loop_num(4);
+    dec_es.set_early_stop_delta(1e6); // guaranteed to stop at loop 2
+    dec_ref.set_loop_num(2);
+    GradCheckMatrix out_es, out_ref, gx_es, gx_ref;
+    MUST_TRUE(dec_es.Forward(input, out_es) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "early-stop forward failed");
+    MUST_TRUE(dec_ref.Forward(input, out_ref) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "ref forward failed");
+    MUST_EQUAL(dec_es.last_executed_loops(), 2);
+    dec_es.ClearGradients();
+    dec_ref.ClearGradients();
+    MUST_TRUE(dec_es.BackwardAccumulate(projection, gx_es) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "early-stop backward failed");
+    MUST_TRUE(dec_ref.BackwardAccumulate(projection, gx_ref) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "ref backward failed");
+    double max_diff = 0.0;
+    for (int i = 0; i < seq_len; ++i) {
+      for (int j = 0; j < dim; ++j) {
+        max_diff = std::max(max_diff, std::fabs(gx_es[i][j] - gx_ref[i][j]));
+      }
+    }
+    MUST_TRUE(max_diff < 1e-12,
+              "early-stopped 2-loop backward should match exact 2-loop grad");
+  }
 }

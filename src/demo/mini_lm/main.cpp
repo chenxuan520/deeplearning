@@ -35,10 +35,11 @@ bool StopRequested() { return g_stop_requested != 0; }
 
 constexpr int kRecentLossWindowSize = 100;
 
-// A base-model style CLI around MiniTransformerLM with four sub-commands:
+// A base-model style CLI around MiniTransformerLM with five sub-commands:
 //   init      define structure + build vocab from a corpus + save a fresh model
 //   train     load a model and train/continue on a text file or directory
 //   generate  load a model and generate text from a prompt
+//   eval      load a model and compute held-out loss / perplexity
 //   info      print a model's structure and vocabulary
 //
 // A model is stored as two sidecar files sharing the same base path:
@@ -92,6 +93,9 @@ struct Option {
   bool tokenizer_specified = false;
   bool max_vocab_size_specified = false;
   bool unknown_policy_specified = false;
+  bool context_size_specified = false;
+  bool loop_num_specified = false;
+  bool loop_init_only_specified = false;
   bool train_control_specified = false;
   bool resume_checkpoint = false;
   bool no_checkpoint = false;
@@ -112,6 +116,7 @@ void PrintTopUsage(const char *prog) {
        << "  train     Load a model and train/continue on a text file or "
           "directory\n"
        << "  generate  Load a model and generate text from a prompt\n"
+       << "  eval      Load a model and compute held-out loss / perplexity\n"
        << "  info      Print a model's structure and vocabulary\n"
        << "Run '" << prog << " <command> --help' for command-specific options.\n";
 }
@@ -138,6 +143,14 @@ void PrintCommandUsage(const char *prog, const string &verb) {
          << "  --feed-forward-dim <int>\n"
          << "  --block-num <int>           number of stacked Transformer "
             "blocks\n"
+         << "  --loop-num <int>            recurrent loops for decoder "
+            "(default 1; >1 enables Looped Transformer)\n"
+         << "  --loop-inject-input <0|1>   inject x_embed into every loop "
+            "(default 1)\n"
+         << "  --truncated-bptt <int>      BPTT window m across loops "
+            "(0 = full BPTT, default 0)\n"
+         << "  --min-train-loops <int>     random recurrence lower bound "
+            "(0 = fixed loop-num, default 0)\n"
          << "  --context-size <int>        training window / max context\n"
          << "  --rand-seed <int>\n";
   } else if (verb == "train") {
@@ -178,9 +191,23 @@ void PrintCommandUsage(const char *prog, const string &verb) {
             "mini_lm.param)\n"
          << "  --prompt <text>           omit to enter interactive mode\n"
          << "  --generate-num <int>\n"
+         << "  --loop-num <int>            optional test-time loop override "
+            "(decoder models only)\n"
          << "  --temperature <double>      enable sampling (default greedy)\n"
          << "  --top-k <int>               enable sampling\n"
          << "  --top-p <double>            enable sampling\n";
+  } else if (verb == "eval") {
+    cout << "  --model <path>              model to load (default "
+            "mini_lm.param)\n"
+         << "  --corpus <text>             inline evaluation corpus\n"
+         << "  --corpus-file <path>        read evaluation corpus from a file\n"
+         << "  --corpus-dir <dir>          read evaluation corpus from a "
+            "directory\n"
+         << "  --context-size <int>        evaluation window (defaults to "
+            "model's max_context_size)\n"
+         << "  --sample-stride <int>       sliding-window stride (default 1)\n"
+         << "  --loop-num <int>            optional test-time loop override "
+            "(decoder models only)\n";
   } else if (verb == "info") {
     cout << "  --model <path>              model to inspect (default "
             "mini_lm.param)\n";
@@ -263,15 +290,20 @@ bool ParseArgs(int argc, char **argv, int start, Option &option) {
       option.block_num = std::stoi(need_value("--block-num"));
     } else if (arg == "--loop-num") {
       option.loop_num = std::stoi(need_value("--loop-num"));
+      option.loop_num_specified = true;
     } else if (arg == "--loop-inject-input") {
       option.loop_inject_input =
           std::stoi(need_value("--loop-inject-input")) != 0;
+      option.loop_init_only_specified = true;
     } else if (arg == "--truncated-bptt") {
       option.truncated_bptt = std::stoi(need_value("--truncated-bptt"));
+      option.loop_init_only_specified = true;
     } else if (arg == "--min-train-loops") {
       option.min_train_loops = std::stoi(need_value("--min-train-loops"));
+      option.loop_init_only_specified = true;
     } else if (arg == "--context-size") {
       option.context_size = std::stoi(need_value("--context-size"));
+      option.context_size_specified = true;
     } else if (arg == "--max-vocab-size") {
       option.max_vocab_size = std::stoi(need_value("--max-vocab-size"));
       option.max_vocab_size_specified = true;
@@ -1238,8 +1270,12 @@ bool SaveTrainingCheckpoint(const string &checkpoint_path,
 int RunInit(const Option &option) {
   if (option.model_dim <= 0 || option.head_num <= 0 ||
       option.feed_forward_dim <= 0 || option.block_num < 0 ||
-      option.context_size <= 0) {
-    cout << "Invalid structure option (need positive dims and block-num >= 0)"
+      option.context_size <= 0 || option.loop_num < 1 ||
+      option.truncated_bptt < 0 || option.min_train_loops < 0 ||
+      option.min_train_loops > option.loop_num) {
+    cout << "Invalid structure option (need positive dims, block-num >= 0, "
+            "loop-num >= 1, 0 <= min-train-loops <= loop-num, "
+            "truncated-bptt >= 0)"
          << endl;
     return -1;
   }
@@ -1333,13 +1369,13 @@ int RunInit(const Option &option) {
          << UnknownPolicyName(tokenizer.word_tokenizer.unknown_policy())
          << endl;
   }
-  cout << "Backbone: " << BackboneName(config.backbone_type_)
-       << " model_dim: " << config.model_dim_
-       << " head_num: " << config.head_num_
-       << " feed_forward_dim: " << config.feed_forward_dim_
-       << " block_num: " << config.block_num_
-       << " loop_num: " << config.loop_num_
-       << " context_size: " << config.max_context_size_ << endl;
+  cout << "Backbone: " << BackboneName(model.backbone_type())
+       << " model_dim: " << model.model_dim()
+       << " head_num: " << model.head_num()
+       << " feed_forward_dim: " << model.feed_forward_dim()
+       << " block_num: " << model.block_num()
+       << " loop_num: " << model.loop_num()
+       << " context_size: " << model.max_context_size() << endl;
   cout << "Saved weights + " << VocabPath(option.model) << endl;
   return 0;
 }
@@ -1724,6 +1760,15 @@ int RunGenerate(const Option &option) {
     cout << err << endl;
     return -1;
   }
+  if (option.loop_num_specified) {
+    if (option.loop_num < 1 ||
+        model.backbone_type() != MiniTransformerLM::BACKBONE_DECODER) {
+      cout << "--loop-num override requires a decoder model and value >= 1"
+           << endl;
+      return -1;
+    }
+    model.set_loop_num(option.loop_num);
+  }
   if (option.generate_num < 0) {
     cout << "generate-num must be >= 0" << endl;
     return -1;
@@ -1806,8 +1851,22 @@ int RunEval(const Option &option) {
     cout << err << endl;
     return -1;
   }
-  const int context_size =
-      option.context_size > 0 ? option.context_size : model.max_context_size();
+  if (option.sample_stride <= 0) {
+    cout << "--sample-stride must be positive" << endl;
+    return -1;
+  }
+  if (option.loop_num_specified) {
+    if (option.loop_num < 1 ||
+        model.backbone_type() != MiniTransformerLM::BACKBONE_DECODER) {
+      cout << "--loop-num override requires a decoder model and value >= 1"
+           << endl;
+      return -1;
+    }
+    model.set_loop_num(option.loop_num);
+  }
+  const int context_size = option.context_size_specified
+                               ? option.context_size
+                               : model.max_context_size();
   if (context_size <= 0) {
     cout << "Invalid context_size" << endl;
     return -1;
@@ -1824,6 +1883,10 @@ int RunEval(const Option &option) {
                          unknown_or_dropped, err)) {
     cout << err << endl;
     return -1;
+  }
+  if (unknown_or_dropped > 0) {
+    cout << "Warning: skipped/mapped " << unknown_or_dropped
+         << " tokens outside the model vocabulary" << endl;
   }
   CharacterDataset dataset;
   if (dataset.Init(corpus_token_ids, context_size) !=
@@ -1872,6 +1935,15 @@ int RunInfo(const Option &option) {
        << " loop_num: " << model.loop_num()
        << " context_size: " << model.max_context_size()
        << " rand_seed: " << model.rand_seed() << endl;
+  if (model.loop_num() > 1 || !model.loop_inject_input() ||
+      model.truncated_bptt_steps() > 0 || model.min_train_loops() > 0 ||
+      model.early_stop_delta() > 0.0) {
+    cout << "Loop config: inject_input="
+         << (model.loop_inject_input() ? 1 : 0)
+         << " truncated_bptt=" << model.truncated_bptt_steps()
+         << " min_train_loops=" << model.min_train_loops()
+         << " early_stop_delta=" << model.early_stop_delta() << endl;
+  }
   cout << "Tokenizer: " << TokenizerName(tokenizer.kind) << endl;
   if (tokenizer.kind == TOKENIZER_WORD) {
     cout << "Unknown policy: "
@@ -1933,6 +2005,17 @@ int main(int argc, char **argv) {
   }
   if (option.train_control_specified && verb != "train") {
     cout << "training log/checkpoint options are only used by train" << endl;
+    return -1;
+  }
+  if (option.loop_init_only_specified && verb != "init") {
+    cout << "--loop-inject-input / --truncated-bptt / --min-train-loops are "
+            "only used by init"
+         << endl;
+    return -1;
+  }
+  if (option.loop_num_specified && verb != "init" && verb != "eval" &&
+      verb != "generate") {
+    cout << "--loop-num is only supported by init, eval, and generate" << endl;
     return -1;
   }
 

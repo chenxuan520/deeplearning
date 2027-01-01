@@ -7,6 +7,8 @@
 #include <iostream>
 #include <numeric>
 #include <random>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -73,19 +75,24 @@ void PrintUsage(const char *prog) {
       << "  --help                    Show this message\n";
 }
 
-bool ParseArgs(int argc, char **argv, Options &opt) {
+enum ParseStatus {
+  PARSE_OK,
+  PARSE_HELP,
+  PARSE_ERROR,
+};
+
+ParseStatus ParseArgs(int argc, char **argv, Options &opt) {
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     auto need_val = [&](const char *name) -> std::string {
       if (i + 1 >= argc) {
-        std::cerr << "Missing value for " << name << "\n";
-        return "";
+        throw std::runtime_error(std::string("Missing value for ") + name);
       }
       return argv[++i];
     };
     if (arg == "--help" || arg == "-h") {
       PrintUsage(argv[0]);
-      return false;
+      return PARSE_HELP;
     } else if (arg == "--nodes") {
       opt.nodes = std::stoi(need_val("--nodes"));
     } else if (arg == "--hops") {
@@ -133,10 +140,10 @@ bool ParseArgs(int argc, char **argv, Options &opt) {
     } else {
       std::cerr << "Unknown option: " << arg << "\n";
       PrintUsage(argv[0]);
-      return false;
+      return PARSE_ERROR;
     }
   }
-  return true;
+  return PARSE_OK;
 }
 
 long long CountParams(const deeplearning::MiniTransformerLM &lm) {
@@ -184,6 +191,8 @@ Dataset BuildPointerDataset(const Options &opt) {
   // Enumerate or sample distinct permutations and split at permutation level
   // so test graphs are strictly unseen during training.
   std::vector<std::vector<int>> all_perms;
+  const int req_train_perms = (opt.train_samples + opt.nodes - 1) / opt.nodes;
+  const int req_test_perms = (opt.test_samples + opt.nodes - 1) / opt.nodes;
   if (opt.nodes <= 7) {
     std::vector<int> p(opt.nodes);
     std::iota(p.begin(), p.end(), 0);
@@ -194,18 +203,37 @@ Dataset BuildPointerDataset(const Options &opt) {
     std::shuffle(all_perms.begin(), all_perms.end(), rng);
   } else {
     std::mt19937 rng(opt.rand_seed);
-    const int needed = (opt.train_samples + opt.test_samples) / opt.nodes + 100;
-    for (int i = 0; i < needed; i++) {
+    long long max_unique = 1;
+    const long long target_needed =
+        static_cast<long long>(req_train_perms) + req_test_perms + 16;
+    for (int k = 2; k <= opt.nodes && max_unique < target_needed; k++) {
+      max_unique *= k;
+    }
+    const int needed =
+        static_cast<int>(std::min(target_needed, max_unique));
+    std::set<std::vector<int>> seen;
+    int consecutive_dups = 0;
+    while (static_cast<int>(all_perms.size()) < needed &&
+           consecutive_dups < 1000) {
       std::vector<int> p(opt.nodes);
       std::iota(p.begin(), p.end(), 0);
       std::shuffle(p.begin(), p.end(), rng);
-      all_perms.push_back(std::move(p));
+      if (seen.insert(p).second) {
+        all_perms.push_back(std::move(p));
+        consecutive_dups = 0;
+      } else {
+        consecutive_dups++;
+      }
     }
   }
 
-  const int train_perm_count = std::min(
-      static_cast<int>(all_perms.size()) * 3 / 4,
-      (opt.train_samples + opt.nodes - 1) / opt.nodes);
+  const int total_perms = static_cast<int>(all_perms.size());
+  int train_perm_count = std::min(req_train_perms, total_perms);
+  if (opt.test_samples > 0 && total_perms >= 2 &&
+      total_perms - train_perm_count < req_test_perms) {
+    const int reserved_test = std::min(req_test_perms, std::max(1, total_perms / 2));
+    train_perm_count = std::max(1, total_perms - reserved_test);
+  }
 
   auto chase = [&](const std::vector<int> &perm, int start) {
     int cur = start;
@@ -262,8 +290,10 @@ double EvalAccuracy(deeplearning::MiniTransformerLM &lm,
   return xs.empty() ? 0.0 : static_cast<double>(correct) / xs.size();
 }
 
-double TrainAndReport(const std::string &label, deeplearning::MiniTransformerLM &lm,
-                      const Dataset &ds, const Options &opt, int threads) {
+bool TrainAndReport(const std::string &label,
+                    deeplearning::MiniTransformerLM &lm, const Dataset &ds,
+                    const Options &opt, int threads, double &final_te) {
+  final_te = 0.0;
   std::cout << "\n=== " << label << " ===\n";
   std::cout << "blocks=" << lm.block_num() << ", loops=" << lm.loop_num()
             << ", min_train_loops=" << lm.min_train_loops()
@@ -290,16 +320,16 @@ double TrainAndReport(const std::string &label, deeplearning::MiniTransformerLM 
       opt.epochs, opt.learning_rate, nullptr, nullptr, ds.train_ignore);
   if (rc != deeplearning::MiniTransformerLM::SUCCESS) {
     std::cerr << "Training failed: " << lm.err_msg() << "\n";
-    return 0.0;
+    return false;
   }
   const double sec = std::chrono::duration<double>(
                          std::chrono::steady_clock::now() - t0)
                          .count();
-  const double final_te = EvalAccuracy(lm, ds.test_x, ds.test_y);
+  final_te = EvalAccuracy(lm, ds.test_x, ds.test_y);
   std::cout << "  done in " << std::fixed << std::setprecision(2) << sec
             << "s | final test_acc=" << std::setprecision(1)
             << final_te * 100.0 << "%\n";
-  return final_te;
+  return true;
 }
 
 void PrintLogitLensTrace(deeplearning::MiniTransformerLM &lm,
@@ -359,11 +389,30 @@ void PrintLogitLensTrace(deeplearning::MiniTransformerLM &lm,
 
 int main(int argc, char **argv) {
   Options opt;
-  if (!ParseArgs(argc, argv, opt)) {
-    return 0;
+  try {
+    const ParseStatus status = ParseArgs(argc, argv, opt);
+    if (status == PARSE_HELP) {
+      return 0;
+    }
+    if (status == PARSE_ERROR) {
+      return 1;
+    }
+  } catch (const std::exception &ex) {
+    std::cerr << "Argument error: " << ex.what() << "\n";
+    PrintUsage(argv[0]);
+    return 1;
   }
-  if (opt.nodes < 3 || opt.hops < 1 || opt.loops < 1) {
-    std::cerr << "Invalid --nodes / --hops / --loops\n";
+  if (opt.nodes < 3 || opt.hops < 1 || opt.train_samples < 1 ||
+      opt.test_samples < 0 || opt.model_dim <= 0 || opt.head_num <= 0 ||
+      opt.model_dim % opt.head_num != 0 || opt.feed_forward_dim <= 0 ||
+      opt.block_num < 0 || opt.loops < 1 || opt.min_train_loops < 0 ||
+      opt.min_train_loops > opt.loops || opt.truncated_bptt < 0 ||
+      opt.epochs <= 0 || opt.batch_size <= 0 ||
+      !std::isfinite(opt.learning_rate) || opt.learning_rate <= 0.0 ||
+      !std::isfinite(opt.weight_decay) || opt.weight_decay < 0.0 ||
+      opt.trace_loops < 1 || !std::isfinite(opt.early_stop_delta) ||
+      opt.early_stop_delta < 0.0) {
+    std::cerr << "Invalid option values. Run with --help for usage.\n";
     return 1;
   }
 
@@ -413,9 +462,10 @@ int main(int argc, char **argv) {
       std::cerr << "Baseline init failed: " << baseline.err_msg() << "\n";
       return 1;
     }
-    base_acc =
-        TrainAndReport("Baseline: Standard Transformer (K=1)", baseline, ds, opt,
-                       threads);
+    if (!TrainAndReport("Baseline: Standard Transformer (K=1)", baseline, ds,
+                        opt, threads, base_acc)) {
+      return 1;
+    }
   }
 
   deeplearning::MiniTransformerLM looped;
@@ -424,10 +474,12 @@ int main(int argc, char **argv) {
     std::cerr << "Looped init failed: " << looped.err_msg() << "\n";
     return 1;
   }
-  const double looped_acc =
-      TrainAndReport("Looped Transformer (same params, K=" +
-                         std::to_string(opt.loops) + ")",
-                     looped, ds, opt, threads);
+  double looped_acc = 0.0;
+  if (!TrainAndReport("Looped Transformer (same params, K=" +
+                          std::to_string(opt.loops) + ")",
+                      looped, ds, opt, threads, looped_acc)) {
+    return 1;
+  }
 
   if (!opt.skip_baseline) {
     std::cout << "\nSummary: same parameter budget (" << CountParams(looped)

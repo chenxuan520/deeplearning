@@ -33,6 +33,7 @@ public:
   RC BackwardAccumulate(const Matrix &grad_output, Matrix &grad_input);
   void ApplyGradient(double learning_rate, double gradient_scale = 1.0);
   void ClearGradients();
+  void ClearLoopCache();
 
   void set_random_seed(int seed);
   void set_use_layer_norm(bool use_layer_norm);

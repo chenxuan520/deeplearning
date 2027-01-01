@@ -133,6 +133,7 @@ TransformerDecoder::RC TransformerDecoder::ForwardLooped(
     }
   }
 
+  last_executed_loops_ = 0;
   last_loop_inputs_.clear();
   last_loop_outputs_.clear();
   last_loop_deltas_.clear();
@@ -230,6 +231,11 @@ TransformerDecoder::BackwardAccumulate(const Matrix &grad_output,
   if (last_executed_loops_ <= 1) {
     return RunBlocksBackwardAccumulate(grad_output, grad_input);
   }
+  if (static_cast<int>(last_loop_inputs_.size()) != last_executed_loops_) {
+    err_msg_ = "[TransformerDecoder::BackwardAccumulate] Missing cached loop "
+               "inputs";
+    return INVALID_DATA;
+  }
 
   const int seq_len = static_cast<int>(grad_output.size());
   const Matrix mask = CreateCausalMask(seq_len);
@@ -291,6 +297,13 @@ void TransformerDecoder::ClearGradients() {
   }
 }
 
+void TransformerDecoder::ClearLoopCache() {
+  last_executed_loops_ = 0;
+  last_loop_inputs_.clear();
+  last_loop_outputs_.clear();
+  last_loop_deltas_.clear();
+}
+
 void TransformerDecoder::AddGradientsFrom(const TransformerDecoder &source) {
   for (int i = 0; i < block_num_; i++) {
     blocks_[i].AddGradientsFrom(source.blocks_[i]);
@@ -318,7 +331,7 @@ void TransformerDecoder::set_truncated_bptt_steps(int steps) {
 }
 
 void TransformerDecoder::set_early_stop_delta(double delta) {
-  early_stop_delta_ = delta < 0.0 ? 0.0 : delta;
+  early_stop_delta_ = (!std::isfinite(delta) || delta < 0.0) ? 0.0 : delta;
 }
 
 int TransformerDecoder::loop_num() const { return loop_num_; }

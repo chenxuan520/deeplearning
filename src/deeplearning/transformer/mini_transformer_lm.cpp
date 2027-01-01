@@ -144,6 +144,24 @@ MiniTransformerLM::RC MiniTransformerLM::Init(const Config &config) {
     err_msg_ = "[MiniTransformerLM::Init] Invalid config";
     return INVALID_DATA;
   }
+  if (config.loop_num_ < 1 || config.truncated_bptt_steps_ < 0 ||
+      config.min_train_loops_ < 0 ||
+      config.min_train_loops_ > config.loop_num_ ||
+      !std::isfinite(config.early_stop_delta_) ||
+      config.early_stop_delta_ < 0.0) {
+    err_msg_ = "[MiniTransformerLM::Init] Invalid loop config";
+    return INVALID_DATA;
+  }
+  const bool has_loop_config =
+      config.loop_num_ > 1 || !config.loop_inject_input_ ||
+      config.truncated_bptt_steps_ > 0 || config.min_train_loops_ > 0 ||
+      config.early_stop_delta_ > 0.0;
+  if (has_loop_config && config.backbone_type_ != BACKBONE_DECODER) {
+    err_msg_ =
+        "[MiniTransformerLM::Init] Looped Transformer options require "
+        "BACKBONE_DECODER";
+    return INVALID_DATA;
+  }
 
   vocab_size_ = config.vocab_size_;
   model_dim_ = config.model_dim_;
@@ -153,17 +171,15 @@ MiniTransformerLM::RC MiniTransformerLM::Init(const Config &config) {
   rand_seed_ = config.rand_seed_;
   max_context_size_ = config.max_context_size_;
   backbone_type_ = config.backbone_type_;
+
   use_positional_encoding_ = config.use_positional_encoding_;
   scale_embedding_ = config.scale_embedding_;
   use_layer_norm_ = config.use_layer_norm_;
-  loop_num_ = config.loop_num_ < 1 ? 1 : config.loop_num_;
+  loop_num_ = config.loop_num_;
   loop_inject_input_ = config.loop_inject_input_;
-  truncated_bptt_steps_ =
-      config.truncated_bptt_steps_ < 0 ? 0 : config.truncated_bptt_steps_;
-  min_train_loops_ =
-      config.min_train_loops_ < 0 ? 0 : config.min_train_loops_;
-  early_stop_delta_ =
-      config.early_stop_delta_ < 0.0 ? 0.0 : config.early_stop_delta_;
+  truncated_bptt_steps_ = config.truncated_bptt_steps_;
+  min_train_loops_ = config.min_train_loops_;
+  early_stop_delta_ = config.early_stop_delta_;
   block_learning_rate_scale_ = config.block_learning_rate_scale_;
   weight_decay_ = config.weight_decay_ < 0.0 ? 0.0 : config.weight_decay_;
   adam_beta2_ = config.adam_beta2_;
@@ -340,6 +356,11 @@ MiniTransformerLM::RC MiniTransformerLM::AppendBlock(AppendBlockMode mode,
     return INVALID_DATA;
   }
 
+  encoder_block.set_use_layer_norm(use_layer_norm_);
+  decoder_block.set_use_layer_norm(use_layer_norm_);
+  encoder_block.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+  decoder_block.SetOptimizerHyperParams(weight_decay_, 0.9, adam_beta2_);
+
   encoder_.blocks_.push_back(std::move(encoder_block));
   decoder_.blocks_.push_back(std::move(decoder_block));
   block_num_++;
@@ -358,15 +379,7 @@ MiniTransformerLM::Forward(const std::vector<int> &token_ids, Matrix &logits,
     return rc;
   }
 
-  logits.assign(encoded.size(), std::vector<double>(vocab_size_, 0));
-  for (int pos = 0; pos < static_cast<int>(encoded.size()); pos++) {
-    for (int token_id = 0; token_id < vocab_size_; token_id++) {
-      logits[pos][token_id] = output_bias_[token_id];
-      for (int dim = 0; dim < model_dim_; dim++) {
-        logits[pos][token_id] += output_weight_[token_id][dim] * encoded[pos][dim];
-      }
-    }
-  }
+  ProjectHiddenToLogits(encoded, logits);
   return SUCCESS;
 }
 
@@ -459,7 +472,8 @@ MiniTransformerLM::RC MiniTransformerLM::ForwardWithLoopTrace(
 }
 
 MiniTransformerLM::RC MiniTransformerLM::EncodeSequence(
-    const std::vector<int> &token_ids, Matrix &encoded, bool use_causal_mask) {
+    const std::vector<int> &token_ids, Matrix &encoded, bool use_causal_mask,
+    int active_loops, bool enable_early_stop) {
   Matrix hidden;
   auto rc = EmbedSequence(token_ids, hidden);
   if (rc != SUCCESS) {
@@ -476,7 +490,10 @@ MiniTransformerLM::RC MiniTransformerLM::EncodeSequence(
     // The decoder is always causal (it builds its own causal mask internally),
     // so use_causal_mask only affects the encoder backbone and is ignored here.
     (void)mask_ptr;
-    if (decoder_.Forward(hidden, encoded) != TransformerDecoder::SUCCESS) {
+    const int loops = active_loops > 0 ? active_loops : loop_num_;
+    const double delta = enable_early_stop ? early_stop_delta_ : 0.0;
+    if (decoder_.ForwardLooped(hidden, encoded, loops, delta) !=
+        TransformerDecoder::SUCCESS) {
       err_msg_ = decoder_.err_msg();
       return INVALID_DATA;
     }
@@ -761,11 +778,10 @@ MiniTransformerLM::RC MiniTransformerLM::TrainNextToken(
       const auto &sample = input_samples[sample_idx];
       const int prefix =
           ignore_prefix.empty() ? 0 : ignore_prefix[sample_idx];
-      decoder_.set_loop_num(SampleActiveTrainLoops());
+      const int active_loops = SampleActiveTrainLoops();
       auto rc = BackwardSample(sample, target_tokens[sample_idx], prefix,
                                epoch_learning_rate, block_learning_rate, false,
-                               loss_sum, loss_count);
-      decoder_.set_loop_num(loop_num_);
+                               active_loops, loss_sum, loss_count);
       if (rc != SUCCESS) {
         return rc;
       }
@@ -837,20 +853,20 @@ MiniTransformerLM::RC MiniTransformerLM::TrainNextTokenBatch(
     int pending_sample_num = 0;
     ClearAccumulatedGradients();
 
+    int active_loops = loop_num_;
     for (int order_pos = 0; order_pos < static_cast<int>(order.size());
          order_pos++) {
       if (pending_sample_num == 0) {
-        decoder_.set_loop_num(SampleActiveTrainLoops());
+        active_loops = SampleActiveTrainLoops();
       }
       const int sample_idx = order[order_pos];
       const int prefix =
           ignore_prefix.empty() ? 0 : ignore_prefix[sample_idx];
       auto rc = BackwardSample(input_samples[sample_idx],
                                target_tokens[sample_idx], prefix,
-                               epoch_learning_rate,
-                               block_learning_rate, true, loss_sum, loss_count);
+                               epoch_learning_rate, block_learning_rate, true,
+                               active_loops, loss_sum, loss_count);
       if (rc != SUCCESS) {
-        decoder_.set_loop_num(loop_num_);
         ClearAccumulatedGradients();
         return rc;
       }
@@ -861,7 +877,6 @@ MiniTransformerLM::RC MiniTransformerLM::TrainNextTokenBatch(
       if (should_apply) {
         ApplyAccumulatedGradients(epoch_learning_rate, block_learning_rate,
                                   1.0 / pending_sample_num);
-        decoder_.set_loop_num(loop_num_);
         pending_sample_num = 0;
       }
 
@@ -879,7 +894,6 @@ MiniTransformerLM::RC MiniTransformerLM::TrainNextTokenBatch(
     if (pending_sample_num > 0) {
       ApplyAccumulatedGradients(epoch_learning_rate, block_learning_rate,
                                 1.0 / pending_sample_num);
-      decoder_.set_loop_num(loop_num_);
     }
 
     bool early_stop = stop_epoch;
@@ -947,13 +961,12 @@ MiniTransformerLM::RC MiniTransformerLM::TrainNextTokenBatchParallel(
           std::min(batch_begin + batch_size, static_cast<int>(order.size()));
       double batch_loss_sum = 0.0;
       long long batch_loss_count = 0;
-      decoder_.set_loop_num(SampleActiveTrainLoops());
+      const int active_loops = SampleActiveTrainLoops();
       auto rc = BackwardBatchParallel(input_samples, target_tokens, order,
                                       batch_begin, batch_end, thread_num,
                                       epoch_learning_rate, block_learning_rate,
-                                      batch_loss_sum, batch_loss_count,
-                                      ignore_prefix);
-      decoder_.set_loop_num(loop_num_);
+                                      active_loops, batch_loss_sum,
+                                      batch_loss_count, ignore_prefix);
       if (rc != SUCCESS) {
         ClearAccumulatedGradients();
         return rc;
@@ -991,8 +1004,8 @@ MiniTransformerLM::BackwardSample(const std::vector<int> &sample,
                                   int target_token, int ignore_prefix,
                                   double learning_rate,
                                   double block_learning_rate,
-                                  bool accumulate_gradient, double &loss_sum,
-                                  long long &loss_count) {
+                                  bool accumulate_gradient, int active_loops,
+                                  double &loss_sum, long long &loss_count) {
   if (sample.empty()) {
     err_msg_ = "[MiniTransformerLM::BackwardSample] Empty sample";
     return INVALID_DATA;
@@ -1010,7 +1023,9 @@ MiniTransformerLM::BackwardSample(const std::vector<int> &sample,
   const auto position_targets =
       BuildPositionTargets(sample, target_token, ignore_prefix);
   Matrix encoded;
-  auto rc = EncodeSequence(sample, encoded, true);
+  // Training always disables inference convergence early stopping so gradient
+  // updates follow the configured active_loops deterministically.
+  auto rc = EncodeSequence(sample, encoded, true, active_loops, false);
   if (rc != SUCCESS) {
     return rc;
   }
@@ -1165,9 +1180,10 @@ MiniTransformerLM::RC MiniTransformerLM::BackwardBatchParallel(
     const std::vector<std::vector<int>> &input_samples,
     const std::vector<int> &target_tokens, const std::vector<int> &order,
     int begin, int end, int thread_num, double learning_rate,
-    double block_learning_rate, double &loss_sum, long long &loss_count,
-    const std::vector<int> &ignore_prefix) {
+    double block_learning_rate, int active_loops, double &loss_sum,
+    long long &loss_count, const std::vector<int> &ignore_prefix) {
   ClearAccumulatedGradients();
+  decoder_.ClearLoopCache();
 
   const int batch_sample_num = end - begin;
   const int worker_num = std::min(thread_num, batch_sample_num);
@@ -1193,7 +1209,7 @@ MiniTransformerLM::RC MiniTransformerLM::BackwardBatchParallel(
             ignore_prefix.empty() ? 0 : ignore_prefix[sample_idx];
         auto rc = workers[worker_idx].BackwardSample(
             input_samples[sample_idx], target_tokens[sample_idx], prefix,
-            learning_rate, block_learning_rate, true,
+            learning_rate, block_learning_rate, true, active_loops,
             worker_loss_sum[worker_idx], worker_loss_count[worker_idx]);
         if (rc != SUCCESS) {
           worker_rc[worker_idx] = rc;
@@ -1256,6 +1272,9 @@ void MiniTransformerLM::set_use_layer_norm(bool use_layer_norm) {
 
 void MiniTransformerLM::set_loop_num(int loop_num) {
   loop_num_ = loop_num < 1 ? 1 : loop_num;
+  if (is_init_ && min_train_loops_ > loop_num_) {
+    min_train_loops_ = loop_num_;
+  }
   decoder_.set_loop_num(loop_num_);
 }
 
@@ -1271,10 +1290,13 @@ void MiniTransformerLM::set_truncated_bptt_steps(int steps) {
 
 void MiniTransformerLM::set_min_train_loops(int min_loops) {
   min_train_loops_ = min_loops < 0 ? 0 : min_loops;
+  if (is_init_ && min_train_loops_ > loop_num_) {
+    min_train_loops_ = loop_num_;
+  }
 }
 
 void MiniTransformerLM::set_early_stop_delta(double delta) {
-  early_stop_delta_ = delta < 0.0 ? 0.0 : delta;
+  early_stop_delta_ = (!std::isfinite(delta) || delta < 0.0) ? 0.0 : delta;
   decoder_.set_early_stop_delta(early_stop_delta_);
 }
 

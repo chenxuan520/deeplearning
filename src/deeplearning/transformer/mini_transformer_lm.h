@@ -207,16 +207,16 @@ private:
   RC EmbedSequence(const std::vector<int> &token_ids, Matrix &hidden);
   void ProjectHiddenToLogits(const Matrix &encoded, Matrix &logits) const;
   RC EncodeSequence(const std::vector<int> &token_ids, Matrix &encoded,
-                    bool use_causal_mask = true);
+                    bool use_causal_mask = true, int active_loops = 0,
+                    bool enable_early_stop = true);
   RC CalcNextTokenLogits(const std::vector<int> &token_ids,
                          std::vector<double> &logits,
                          bool use_causal_mask = true);
   RC ValidateOutputWeight(const Matrix &weight, const char *func_name);
   RC BackwardSample(const std::vector<int> &sample, int target_token,
                     int ignore_prefix, double learning_rate,
-                    double block_learning_rate,
-                    bool accumulate_gradient, double &loss_sum,
-                    long long &loss_count);
+                    double block_learning_rate, bool accumulate_gradient,
+                    int active_loops, double &loss_sum, long long &loss_count);
   void ApplyAccumulatedGradients(double learning_rate,
                                  double block_learning_rate,
                                  double gradient_scale);
@@ -226,8 +226,8 @@ private:
                            const std::vector<int> &target_tokens,
                            const std::vector<int> &order, int begin, int end,
                            int thread_num, double learning_rate,
-                           double block_learning_rate, double &loss_sum,
-                           long long &loss_count,
+                           double block_learning_rate, int active_loops,
+                           double &loss_sum, long long &loss_count,
                            const std::vector<int> &ignore_prefix);
 
 private:
