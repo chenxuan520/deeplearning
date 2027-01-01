@@ -68,6 +68,10 @@ struct Option {
   int head_num = 1;
   int feed_forward_dim = 12;
   int block_num = 2;
+  int loop_num = 1;
+  bool loop_inject_input = true;
+  int truncated_bptt = 0;
+  int min_train_loops = 0;
   int context_size = 2;
   int max_vocab_size = 0;
   int log_every = 1;
@@ -257,6 +261,15 @@ bool ParseArgs(int argc, char **argv, int start, Option &option) {
       option.feed_forward_dim = std::stoi(need_value("--feed-forward-dim"));
     } else if (arg == "--block-num") {
       option.block_num = std::stoi(need_value("--block-num"));
+    } else if (arg == "--loop-num") {
+      option.loop_num = std::stoi(need_value("--loop-num"));
+    } else if (arg == "--loop-inject-input") {
+      option.loop_inject_input =
+          std::stoi(need_value("--loop-inject-input")) != 0;
+    } else if (arg == "--truncated-bptt") {
+      option.truncated_bptt = std::stoi(need_value("--truncated-bptt"));
+    } else if (arg == "--min-train-loops") {
+      option.min_train_loops = std::stoi(need_value("--min-train-loops"));
     } else if (arg == "--context-size") {
       option.context_size = std::stoi(need_value("--context-size"));
     } else if (arg == "--max-vocab-size") {
@@ -1277,6 +1290,10 @@ int RunInit(const Option &option) {
   config.head_num_ = option.head_num;
   config.feed_forward_dim_ = option.feed_forward_dim;
   config.block_num_ = option.block_num;
+  config.loop_num_ = option.loop_num;
+  config.loop_inject_input_ = option.loop_inject_input;
+  config.truncated_bptt_steps_ = option.truncated_bptt;
+  config.min_train_loops_ = option.min_train_loops;
   config.rand_seed_ = option.rand_seed;
   config.max_context_size_ = option.context_size;
   config.use_positional_encoding_ = true;
@@ -1321,6 +1338,7 @@ int RunInit(const Option &option) {
        << " head_num: " << config.head_num_
        << " feed_forward_dim: " << config.feed_forward_dim_
        << " block_num: " << config.block_num_
+       << " loop_num: " << config.loop_num_
        << " context_size: " << config.max_context_size_ << endl;
   cout << "Saved weights + " << VocabPath(option.model) << endl;
   return 0;
@@ -1780,6 +1798,62 @@ int RunGenerate(const Option &option) {
   return generate_from_prompt(option.prompt);
 }
 
+int RunEval(const Option &option) {
+  MiniTransformerLM model;
+  TokenizerBundle tokenizer;
+  string err;
+  if (!LoadModel(option.model, model, tokenizer, err)) {
+    cout << err << endl;
+    return -1;
+  }
+  const int context_size =
+      option.context_size > 0 ? option.context_size : model.max_context_size();
+  if (context_size <= 0) {
+    cout << "Invalid context_size" << endl;
+    return -1;
+  }
+  string corpus;
+  string source;
+  if (!CollectCorpus(option, corpus, source, err)) {
+    cout << err << endl;
+    return -1;
+  }
+  vector<int> corpus_token_ids;
+  int unknown_or_dropped = 0;
+  if (!EncodeForTraining(tokenizer, corpus, corpus_token_ids,
+                         unknown_or_dropped, err)) {
+    cout << err << endl;
+    return -1;
+  }
+  CharacterDataset dataset;
+  if (dataset.Init(corpus_token_ids, context_size) !=
+      CharacterDataset::SUCCESS) {
+    cout << "Dataset init failed: " << dataset.err_msg() << endl;
+    return -1;
+  }
+  dataset.set_sample_stride(option.sample_stride);
+  vector<vector<int>> input_samples;
+  vector<int> target_tokens;
+  if (dataset.BuildNextTokenSamples(input_samples, target_tokens) !=
+      CharacterDataset::SUCCESS) {
+    cout << "BuildNextTokenSamples failed: " << dataset.err_msg() << endl;
+    return -1;
+  }
+  double average_loss = 0.0;
+  if (model.CalcNextTokenLoss(input_samples, target_tokens, average_loss) !=
+      MiniTransformerLM::SUCCESS) {
+    cout << "Eval failed: " << model.err_msg() << endl;
+    return -1;
+  }
+  cout << "Eval on " << source << " (" << input_samples.size()
+       << " samples, context " << context_size
+       << ", block_num=" << model.block_num()
+       << ", loop_num=" << model.loop_num() << ")" << endl;
+  cout << "Loss: " << average_loss
+       << " Perplexity: " << std::exp(average_loss) << endl;
+  return 0;
+}
+
 int RunInfo(const Option &option) {
   MiniTransformerLM model;
   TokenizerBundle tokenizer;
@@ -1795,6 +1869,7 @@ int RunInfo(const Option &option) {
        << " head_num: " << model.head_num()
        << " feed_forward_dim: " << model.feed_forward_dim()
        << " block_num: " << model.block_num()
+       << " loop_num: " << model.loop_num()
        << " context_size: " << model.max_context_size()
        << " rand_seed: " << model.rand_seed() << endl;
   cout << "Tokenizer: " << TokenizerName(tokenizer.kind) << endl;
@@ -1821,7 +1896,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (verb != "init" && verb != "train" && verb != "generate" &&
-      verb != "info") {
+      verb != "eval" && verb != "info") {
     cout << "Unknown command: " << verb << endl;
     PrintTopUsage(argv[0]);
     return -1;
@@ -1869,6 +1944,9 @@ int main(int argc, char **argv) {
   }
   if (verb == "generate") {
     return RunGenerate(option);
+  }
+  if (verb == "eval") {
+    return RunEval(option);
   }
   return RunInfo(option);
 }

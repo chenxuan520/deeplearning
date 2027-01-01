@@ -48,6 +48,14 @@ public:
     bool use_positional_encoding_ = true;
     bool scale_embedding_ = true;
     bool use_layer_norm_ = true;
+    // Looped Transformer (Decoder-only): loop_num_ == 1 is a standard
+    // Transformer; loop_num_ > 1 runs the shared block stack K times in latent
+    // space before LM Head.
+    int loop_num_ = 1;
+    bool loop_inject_input_ = true;
+    int truncated_bptt_steps_ = 0; // 0 = full BPTT over all executed loops
+    int min_train_loops_ = 0;      // 0 = fixed loop_num_; >0 = random K in [min, loop_num_]
+    double early_stop_delta_ = 0.0;
     double block_learning_rate_scale_ = 0.1;
     double weight_decay_ = 0.0;
     double adam_beta2_ = 0.999;
@@ -72,6 +80,14 @@ public:
   // is always causal and ignores this flag.
   RC Forward(const std::vector<int> &token_ids, Matrix &logits,
              bool use_causal_mask = true);
+  // Looped Transformer Logit Lens: runs up to max_loops recurrent iterations
+  // through the shared decoder block stack (stopping early if early_stop_delta
+  // > 0 and RMS(h^(k) - h^(k-1)) < early_stop_delta), projecting every loop's
+  // hidden state through the LM Head.
+  RC ForwardWithLoopTrace(const std::vector<int> &token_ids, int max_loops,
+                          std::vector<Matrix> &per_loop_logits,
+                          std::vector<double> &per_loop_delta_h,
+                          double early_stop_delta = 0.0);
   RC PredictNextToken(const std::vector<int> &token_ids, int &token_id,
                       bool use_causal_mask = true);
   RC SampleNextToken(const std::vector<int> &token_ids, int &token_id,
@@ -144,6 +160,11 @@ public:
   void set_use_positional_encoding(bool use_positional_encoding);
   void set_scale_embedding(bool scale_embedding);
   void set_use_layer_norm(bool use_layer_norm);
+  void set_loop_num(int loop_num);
+  void set_loop_inject_input(bool inject_input);
+  void set_truncated_bptt_steps(int steps);
+  void set_min_train_loops(int min_loops);
+  void set_early_stop_delta(double delta);
   void set_max_context_size(int max_context_size);
   void set_block_learning_rate_scale(double scale);
   void set_weight_decay(double weight_decay);
@@ -167,6 +188,11 @@ public:
   bool use_positional_encoding() const;
   bool scale_embedding() const;
   bool use_layer_norm() const;
+  int loop_num() const;
+  bool loop_inject_input() const;
+  int truncated_bptt_steps() const;
+  int min_train_loops() const;
+  double early_stop_delta() const;
   int max_context_size() const;
   double block_learning_rate_scale() const;
   double weight_decay() const;
@@ -177,6 +203,9 @@ public:
   std::string err_msg();
 
 private:
+  int SampleActiveTrainLoops();
+  RC EmbedSequence(const std::vector<int> &token_ids, Matrix &hidden);
+  void ProjectHiddenToLogits(const Matrix &encoded, Matrix &logits) const;
   RC EncodeSequence(const std::vector<int> &token_ids, Matrix &encoded,
                     bool use_causal_mask = true);
   RC CalcNextTokenLogits(const std::vector<int> &token_ids,
@@ -213,6 +242,11 @@ private:
   bool use_positional_encoding_ = true;
   bool scale_embedding_ = true;
   bool use_layer_norm_ = true;
+  int loop_num_ = 1;
+  bool loop_inject_input_ = true;
+  int truncated_bptt_steps_ = 0;
+  int min_train_loops_ = 0;
+  double early_stop_delta_ = 0.0;
   // Extra learning-rate multiplier for the Transformer blocks. Adam already
   // normalizes per-parameter step sizes, so this defaults to 1.0 (off); it is
   // kept only as an optional knob and is still persisted for compatibility.

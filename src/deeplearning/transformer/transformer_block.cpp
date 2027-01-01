@@ -462,6 +462,11 @@ const TransformerBlock::Matrix &TransformerBlock::feed_forward_weight_1() const 
   return feed_forward_weight_1_;
 }
 
+const TransformerBlock::Matrix &
+TransformerBlock::grad_feed_forward_weight_1() const {
+  return grad_feed_forward_weight_1_;
+}
+
 const std::vector<double> &TransformerBlock::feed_forward_bias_1() const {
   return feed_forward_bias_1_;
 }

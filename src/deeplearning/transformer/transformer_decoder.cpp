@@ -1,5 +1,8 @@
 #include "transformer_decoder.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace deeplearning {
 namespace {
 
@@ -12,6 +15,32 @@ TransformerDecoder::Matrix CreateCausalMask(int sequence_length) {
     }
   }
   return mask;
+}
+
+double CalcRmsDelta(const TransformerDecoder::Matrix &a,
+                    const TransformerDecoder::Matrix &b) {
+  if (a.empty() || a.size() != b.size()) {
+    return 0.0;
+  }
+  double sum_sq = 0.0;
+  long long count = 0;
+  for (size_t i = 0; i < a.size(); i++) {
+    for (size_t j = 0; j < a[i].size(); j++) {
+      const double diff = a[i][j] - b[i][j];
+      sum_sq += diff * diff;
+      count++;
+    }
+  }
+  return count > 0 ? std::sqrt(sum_sq / static_cast<double>(count)) : 0.0;
+}
+
+void AddMatrixInPlace(TransformerDecoder::Matrix &target,
+                      const TransformerDecoder::Matrix &source) {
+  for (size_t i = 0; i < target.size(); i++) {
+    for (size_t j = 0; j < target[i].size(); j++) {
+      target[i][j] += source[i][j];
+    }
+  }
 }
 
 } // namespace
@@ -49,13 +78,51 @@ TransformerDecoder::RC TransformerDecoder::Init(int block_num, int model_dim,
   return SUCCESS;
 }
 
+TransformerDecoder::RC
+TransformerDecoder::RunBlocksForward(const Matrix &input, Matrix &output,
+                                     const Matrix &mask) {
+  output = input;
+  for (auto &block : blocks_) {
+    Matrix block_output;
+    if (block.Forward(output, block_output, &mask) !=
+        TransformerBlock::SUCCESS) {
+      err_msg_ = block.err_msg();
+      return INVALID_DATA;
+    }
+    output = std::move(block_output);
+  }
+  return SUCCESS;
+}
+
+TransformerDecoder::RC
+TransformerDecoder::RunBlocksBackwardAccumulate(const Matrix &grad_output,
+                                                Matrix &grad_input) {
+  grad_input = grad_output;
+  for (int i = block_num_ - 1; i >= 0; i--) {
+    Matrix block_grad_input;
+    if (blocks_[i].BackwardAccumulate(grad_input, block_grad_input) !=
+        TransformerBlock::SUCCESS) {
+      err_msg_ = blocks_[i].err_msg();
+      return INVALID_DATA;
+    }
+    grad_input = std::move(block_grad_input);
+  }
+  return SUCCESS;
+}
+
 TransformerDecoder::RC TransformerDecoder::Forward(const Matrix &input,
                                                    Matrix &output) {
+  return ForwardLooped(input, output, loop_num_, early_stop_delta_);
+}
+
+TransformerDecoder::RC TransformerDecoder::ForwardLooped(
+    const Matrix &input, Matrix &output, int max_loops,
+    double early_stop_delta) {
   if (!is_init_) {
     err_msg_ = "[TransformerDecoder::Forward] TransformerDecoder not init";
     return NOT_INIT;
   }
-  if (input.empty()) {
+  if (input.empty() || max_loops < 1) {
     err_msg_ = "[TransformerDecoder::Forward] Invalid data input";
     return INVALID_DATA;
   }
@@ -66,16 +133,69 @@ TransformerDecoder::RC TransformerDecoder::Forward(const Matrix &input,
     }
   }
 
-  output = input;
-  Matrix mask = CreateCausalMask(input.size());
-  for (auto &block : blocks_) {
-    Matrix block_output;
-    if (block.Forward(output, block_output, &mask) != TransformerBlock::SUCCESS) {
-      err_msg_ = block.err_msg();
-      return INVALID_DATA;
-    }
-    output = block_output;
+  last_loop_inputs_.clear();
+  last_loop_outputs_.clear();
+  last_loop_deltas_.clear();
+
+  if (block_num_ == 0) {
+    output = input;
+    last_executed_loops_ = 1;
+    last_loop_outputs_.push_back(output);
+    last_loop_deltas_.push_back(0.0);
+    return SUCCESS;
   }
+
+  const Matrix mask = CreateCausalMask(static_cast<int>(input.size()));
+  if (max_loops == 1) {
+    auto rc = RunBlocksForward(input, output, mask);
+    if (rc != SUCCESS) {
+      return rc;
+    }
+    last_executed_loops_ = 1;
+    last_loop_inputs_.push_back(input);
+    last_loop_outputs_.push_back(output);
+    last_loop_deltas_.push_back(CalcRmsDelta(output, input));
+    return SUCCESS;
+  }
+
+  last_loop_inputs_.reserve(max_loops);
+  last_loop_outputs_.reserve(max_loops);
+  last_loop_deltas_.reserve(max_loops);
+
+  Matrix prev_state = input;
+  Matrix current_state(input.size(), std::vector<double>(model_dim_, 0.0));
+  if (!loop_inject_input_) {
+    current_state = input;
+  }
+
+  for (int loop = 0; loop < max_loops; loop++) {
+    Matrix step_in = current_state;
+    if (loop_inject_input_) {
+      AddMatrixInPlace(step_in, input);
+    }
+    Matrix next_state;
+    auto rc = RunBlocksForward(step_in, next_state, mask);
+    if (rc != SUCCESS) {
+      return rc;
+    }
+
+    const double delta =
+        (loop == 0) ? CalcRmsDelta(next_state, input)
+                    : CalcRmsDelta(next_state, prev_state);
+    last_loop_inputs_.push_back(std::move(step_in));
+    last_loop_outputs_.push_back(next_state);
+    last_loop_deltas_.push_back(delta);
+
+    prev_state = next_state;
+    current_state = std::move(next_state);
+
+    if (loop >= 1 && early_stop_delta > 0.0 && delta < early_stop_delta) {
+      break;
+    }
+  }
+
+  last_executed_loops_ = static_cast<int>(last_loop_outputs_.size());
+  output = last_loop_outputs_.back();
   return SUCCESS;
 }
 
@@ -103,16 +223,57 @@ TransformerDecoder::BackwardAccumulate(const Matrix &grad_output,
     err_msg_ = "[TransformerDecoder::BackwardAccumulate] Invalid data input";
     return INVALID_DATA;
   }
+  if (block_num_ == 0) {
+    grad_input = grad_output;
+    return SUCCESS;
+  }
+  if (last_executed_loops_ <= 1) {
+    return RunBlocksBackwardAccumulate(grad_output, grad_input);
+  }
 
-  grad_input = grad_output;
-  for (int i = block_num_ - 1; i >= 0; i--) {
-    Matrix block_grad_input;
-    if (blocks_[i].BackwardAccumulate(grad_input, block_grad_input) !=
-        TransformerBlock::SUCCESS) {
-      err_msg_ = blocks_[i].err_msg();
-      return INVALID_DATA;
+  const int seq_len = static_cast<int>(grad_output.size());
+  const Matrix mask = CreateCausalMask(seq_len);
+  const int stop_loop =
+      (truncated_bptt_steps_ > 0 &&
+       truncated_bptt_steps_ < last_executed_loops_)
+          ? (last_executed_loops_ - truncated_bptt_steps_)
+          : 0;
+
+  Matrix grad_h = grad_output;
+  Matrix grad_x_embed(seq_len, std::vector<double>(model_dim_, 0.0));
+
+  for (int loop = last_executed_loops_ - 1; loop >= stop_loop; loop--) {
+    // Recompute internal activations for earlier loops (activation
+    // checkpointing). The final loop's activations are already cached in
+    // blocks_ from ForwardLooped.
+    if (loop != last_executed_loops_ - 1) {
+      Matrix recomputed;
+      auto fwd_rc = RunBlocksForward(last_loop_inputs_[loop], recomputed, mask);
+      if (fwd_rc != SUCCESS) {
+        return fwd_rc;
+      }
     }
-    grad_input = block_grad_input;
+
+    Matrix grad_step_in;
+    auto bwd_rc = RunBlocksBackwardAccumulate(grad_h, grad_step_in);
+    if (bwd_rc != SUCCESS) {
+      return bwd_rc;
+    }
+
+    if (loop_inject_input_) {
+      AddMatrixInPlace(grad_x_embed, grad_step_in);
+      grad_h = std::move(grad_step_in);
+    } else {
+      grad_h = std::move(grad_step_in);
+    }
+  }
+
+  if (loop_inject_input_) {
+    grad_input = std::move(grad_x_embed);
+  } else if (stop_loop == 0) {
+    grad_input = std::move(grad_h);
+  } else {
+    grad_input = std::move(grad_x_embed); // zeros when truncated before loop 0
   }
   return SUCCESS;
 }
@@ -142,6 +303,49 @@ void TransformerDecoder::set_use_layer_norm(bool use_layer_norm) {
   for (auto &block : blocks_) {
     block.set_use_layer_norm(use_layer_norm);
   }
+}
+
+void TransformerDecoder::set_loop_num(int loop_num) {
+  loop_num_ = loop_num < 1 ? 1 : loop_num;
+}
+
+void TransformerDecoder::set_loop_inject_input(bool inject_input) {
+  loop_inject_input_ = inject_input;
+}
+
+void TransformerDecoder::set_truncated_bptt_steps(int steps) {
+  truncated_bptt_steps_ = steps < 0 ? 0 : steps;
+}
+
+void TransformerDecoder::set_early_stop_delta(double delta) {
+  early_stop_delta_ = delta < 0.0 ? 0.0 : delta;
+}
+
+int TransformerDecoder::loop_num() const { return loop_num_; }
+
+bool TransformerDecoder::loop_inject_input() const {
+  return loop_inject_input_;
+}
+
+int TransformerDecoder::truncated_bptt_steps() const {
+  return truncated_bptt_steps_;
+}
+
+double TransformerDecoder::early_stop_delta() const {
+  return early_stop_delta_;
+}
+
+int TransformerDecoder::last_executed_loops() const {
+  return last_executed_loops_;
+}
+
+const std::vector<TransformerDecoder::Matrix> &
+TransformerDecoder::last_loop_outputs() const {
+  return last_loop_outputs_;
+}
+
+const std::vector<double> &TransformerDecoder::last_loop_deltas() const {
+  return last_loop_deltas_;
 }
 
 void TransformerDecoder::SetOptimizerHyperParams(double weight_decay,

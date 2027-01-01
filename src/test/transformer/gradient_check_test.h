@@ -220,3 +220,101 @@ TEST(GradientCheck, TransformerDecoderInput) {
             "transformer decoder input gradient mismatch, err=" +
                 std::to_string(err));
 }
+
+TEST(GradientCheck, LoopedTransformerDecoderInputAndSharedWeights) {
+  const int block_num = 2, seq_len = 4, dim = 8, head_num = 2,
+            feed_forward_dim = 16, loop_num = 3;
+  for (bool inject_input : {true, false}) {
+    deeplearning::TransformerDecoder decoder;
+    decoder.set_random_seed(11);
+    MUST_TRUE(decoder.Init(block_num, dim, head_num, feed_forward_dim) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "looped decoder init failed");
+    decoder.set_loop_num(loop_num);
+    decoder.set_loop_inject_input(inject_input);
+
+    // 1. Input gradient check through K=3 loops (with activation checkpointing)
+    const double input_err = MaxInputGradRelError(
+        [&](const GradCheckMatrix &x, GradCheckMatrix &y) {
+          return decoder.Forward(x, y) ==
+                 deeplearning::TransformerDecoder::SUCCESS;
+        },
+        [&](const GradCheckMatrix &grad_y, GradCheckMatrix &grad_x) {
+          decoder.ClearGradients();
+          return decoder.BackwardAccumulate(grad_y, grad_x) ==
+                 deeplearning::TransformerDecoder::SUCCESS;
+        },
+        seq_len, dim);
+    DEBUG("looped decoder inject=" << inject_input
+                                   << " input max rel err=" << input_err);
+    MUST_TRUE(input_err >= 0.0 && input_err < kGradCheckTolerance,
+              "looped decoder input gradient mismatch, inject=" +
+                  std::to_string(inject_input) +
+                  " err=" + std::to_string(input_err));
+
+    // 2. Shared-weight BPTT gradient check across all K=3 loops
+    const auto input = GradCheckRandomMatrix(seq_len, dim, 3);
+    const auto projection = GradCheckRandomMatrix(seq_len, dim, 4);
+    auto eval_loss = [&](bool &ok) -> double {
+      GradCheckMatrix out;
+      ok = (decoder.Forward(input, out) ==
+            deeplearning::TransformerDecoder::SUCCESS);
+      if (!ok) {
+        return 0.0;
+      }
+      double sum = 0.0;
+      for (int i = 0; i < seq_len; ++i) {
+        for (int j = 0; j < dim; ++j) {
+          sum += out[i][j] * projection[i][j];
+        }
+      }
+      return sum;
+    };
+
+    GradCheckMatrix out, grad_x;
+    MUST_TRUE(decoder.Forward(input, out) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "looped forward failed");
+    decoder.ClearGradients();
+    MUST_TRUE(decoder.BackwardAccumulate(projection, grad_x) ==
+                  deeplearning::TransformerDecoder::SUCCESS,
+              "looped backward failed");
+
+    auto *block0 = decoder.mutable_block(0);
+    const auto analytic_grad = block0->grad_feed_forward_weight_1();
+    const auto base_w = block0->feed_forward_weight_1();
+    double max_w_err = 0.0;
+    for (int r = 0; r < 4; ++r) {
+      for (int c = 0; c < 4; ++c) {
+        auto w_plus = base_w;
+        auto w_minus = base_w;
+        w_plus[r][c] += kGradCheckEpsilon;
+        w_minus[r][c] -= kGradCheckEpsilon;
+        bool ok_plus = false, ok_minus = false;
+        MUST_TRUE(block0->set_feed_forward_weight_1(w_plus) ==
+                      deeplearning::TransformerBlock::SUCCESS,
+                  "set weight plus failed");
+        const double l_plus = eval_loss(ok_plus);
+        MUST_TRUE(ok_plus, "looped forward plus failed");
+        MUST_TRUE(block0->set_feed_forward_weight_1(w_minus) ==
+                      deeplearning::TransformerBlock::SUCCESS,
+                  "set weight minus failed");
+        const double l_minus = eval_loss(ok_minus);
+        MUST_TRUE(ok_minus, "looped forward minus failed");
+        const double numerical = (l_plus - l_minus) / (2.0 * kGradCheckEpsilon);
+        const double analytic = analytic_grad[r][c];
+        const double denom =
+            std::max(1e-8, std::fabs(numerical) + std::fabs(analytic));
+        max_w_err = std::max(max_w_err, std::fabs(numerical - analytic) / denom);
+      }
+    }
+    MUST_TRUE(block0->set_feed_forward_weight_1(base_w) ==
+                  deeplearning::TransformerBlock::SUCCESS,
+              "restore weight failed");
+    DEBUG("looped decoder inject=" << inject_input
+                                   << " shared weight max rel err=" << max_w_err);
+    MUST_TRUE(max_w_err < kGradCheckTolerance,
+              "looped decoder shared weight BPTT gradient mismatch, err=" +
+                  std::to_string(max_w_err));
+  }
+}

@@ -48,6 +48,7 @@ public:
   LayerNorm &feed_forward_norm();
   const LayerNorm &feed_forward_norm() const;
   const Matrix &feed_forward_weight_1() const;
+  const Matrix &grad_feed_forward_weight_1() const;
   const std::vector<double> &feed_forward_bias_1() const;
   const Matrix &feed_forward_weight_2() const;
   const std::vector<double> &feed_forward_bias_2() const;

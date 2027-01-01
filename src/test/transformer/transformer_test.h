@@ -1043,3 +1043,120 @@ TEST(TransformerTest, MiniTransformerLMAdamWWeightDecayAndNoLayerNorm) {
   MUST_TRUE(fabs(loss_par - loss_after) < 1e-6,
             "parallel no-LN AdamW loss should match single-threaded");
 }
+
+TEST(TransformerTest, LoopedTransformerLMTrainingTraceAndEarlyStop) {
+  using namespace deeplearning;
+  using namespace std;
+
+  // Tiny 2-hop pointer chasing over 4 nodes: [p0, p1, p2, p3, start] -> p[p[start]]
+  vector<vector<int>> inputs;
+  vector<int> targets;
+  int perms[][4] = {{1, 2, 3, 0}, {2, 0, 3, 1}, {3, 2, 0, 1}, {1, 3, 0, 2}};
+  for (auto &p : perms) {
+    for (int s = 0; s < 4; s++) {
+      inputs.push_back({p[0], p[1], p[2], p[3], s});
+      targets.push_back(p[p[s]]);
+    }
+  }
+  vector<int> ignore_prefix(inputs.size(), 4);
+
+  auto make_cfg = [&](int loops, int min_loops, int trunc_bptt) {
+    MiniTransformerLM::Config cfg;
+    cfg.vocab_size_ = 4;
+    cfg.model_dim_ = 8;
+    cfg.head_num_ = 2;
+    cfg.feed_forward_dim_ = 16;
+    cfg.block_num_ = 1;
+    cfg.rand_seed_ = 19;
+    cfg.max_context_size_ = 5;
+    cfg.backbone_type_ = MiniTransformerLM::BACKBONE_DECODER;
+    cfg.use_positional_encoding_ = true;
+    cfg.scale_embedding_ = true;
+    cfg.use_layer_norm_ = true;
+    cfg.loop_num_ = loops;
+    cfg.loop_inject_input_ = true;
+    cfg.min_train_loops_ = min_loops;
+    cfg.truncated_bptt_steps_ = trunc_bptt;
+    cfg.block_learning_rate_scale_ = 1.0;
+    cfg.weight_decay_ = 0.01;
+    return cfg;
+  };
+
+  // 1. Fixed K=3 looped LM training + parallel determinism
+  MiniTransformerLM lm_seq;
+  MUST_EQUAL(lm_seq.Init(make_cfg(3, 2, 0)), MiniTransformerLM::SUCCESS);
+  double loss_before = 0.0, loss_after = 0.0;
+  MUST_EQUAL(lm_seq.CalcNextTokenLoss(inputs, targets, loss_before, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_seq.TrainNextTokenBatch(inputs, targets, 8, nullptr, 40, 0.01,
+                                        nullptr, nullptr, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_seq.CalcNextTokenLoss(inputs, targets, loss_after, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_TRUE(loss_after < loss_before * 0.7,
+            "looped LM loss should decrease with random recurrence training");
+
+  MiniTransformerLM lm_par;
+  MUST_EQUAL(lm_par.Init(make_cfg(3, 2, 0)), MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_par.TrainNextTokenBatchParallel(inputs, targets, 8, 2, nullptr,
+                                                40, 0.01, nullptr, nullptr,
+                                                ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  double loss_par = 0.0;
+  MUST_EQUAL(lm_par.CalcNextTokenLoss(inputs, targets, loss_par, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_TRUE(fabs(loss_par - loss_after) < 1e-6,
+            "parallel looped LM training should match single-threaded");
+
+  // 2. Logit Lens trace and convergence early stopping
+  vector<MiniTransformerLM::Matrix> per_loop_logits;
+  vector<double> per_loop_deltas;
+  MUST_EQUAL(lm_seq.ForwardWithLoopTrace(inputs[0], 5, per_loop_logits,
+                                         per_loop_deltas, 0.0),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(per_loop_logits.size(), static_cast<size_t>(5));
+  MUST_EQUAL(per_loop_deltas.size(), static_cast<size_t>(5));
+
+  // Very loose early_stop_delta should halt at loop 2 (index 1 is first check)
+  vector<MiniTransformerLM::Matrix> early_logits;
+  vector<double> early_deltas;
+  MUST_EQUAL(lm_seq.ForwardWithLoopTrace(inputs[0], 5, early_logits,
+                                         early_deltas, 1e6),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(early_logits.size(), static_cast<size_t>(2));
+
+  // 3. Truncated BPTT trains cleanly without error
+  MiniTransformerLM lm_trunc;
+  MUST_EQUAL(lm_trunc.Init(make_cfg(4, 0, 2)), MiniTransformerLM::SUCCESS);
+  double trunc_before = 0.0, trunc_after = 0.0;
+  MUST_EQUAL(
+      lm_trunc.CalcNextTokenLoss(inputs, targets, trunc_before, ignore_prefix),
+      MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(lm_trunc.TrainNextTokenBatch(inputs, targets, 8, nullptr, 30, 0.01,
+                                          nullptr, nullptr, ignore_prefix),
+             MiniTransformerLM::SUCCESS);
+  MUST_EQUAL(
+      lm_trunc.CalcNextTokenLoss(inputs, targets, trunc_after, ignore_prefix),
+      MiniTransformerLM::SUCCESS);
+  MUST_TRUE(trunc_after < trunc_before,
+            "truncated BPTT looped LM should reduce loss");
+
+  // 4. Save / load roundtrip preserves loop config and predictions
+  const string loop_param_path = "looped_lm_roundtrip.test.param";
+  DEFER([=]() { remove(loop_param_path.c_str()); });
+  MUST_EQUAL(MiniTransformerLMLoader::ExportModelToFile(lm_seq, loop_param_path),
+             MiniTransformerLMLoader::SUCCESS);
+  MiniTransformerLM lm_loaded;
+  MUST_EQUAL(
+      MiniTransformerLMLoader::ImportModelFromFile(lm_loaded, loop_param_path),
+      MiniTransformerLMLoader::SUCCESS);
+  MUST_EQUAL(lm_loaded.loop_num(), lm_seq.loop_num());
+  MUST_EQUAL(lm_loaded.loop_inject_input(), lm_seq.loop_inject_input());
+  MUST_EQUAL(lm_loaded.min_train_loops(), lm_seq.min_train_loops());
+  double loss_loaded = 0.0;
+  MUST_EQUAL(
+      lm_loaded.CalcNextTokenLoss(inputs, targets, loss_loaded, ignore_prefix),
+      MiniTransformerLM::SUCCESS);
+  MUST_TRUE(fabs(loss_loaded - loss_after) < 1e-12,
+            "loaded looped LM loss should match exported model");
+}

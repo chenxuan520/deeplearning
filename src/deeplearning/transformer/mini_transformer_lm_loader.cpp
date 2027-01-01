@@ -9,6 +9,8 @@ namespace {
 
 constexpr char kExtensionMagic[] = "MTLMEX1";
 constexpr int kExtensionVersion = 1;
+constexpr char kLoopExtensionMagic[] = "MTLMLP1";
+constexpr int kLoopExtensionVersion = 1;
 
 bool WriteInt(std::ofstream &ofs, int value) {
   return ofs.write((const char *)&value, sizeof(value)).good();
@@ -201,6 +203,21 @@ MiniTransformerLMLoader::ExportModelToFile(const MiniTransformerLM &model,
       }
     }
   }
+  const bool has_loop_ext =
+      model.loop_num() > 1 || !model.loop_inject_input() ||
+      model.truncated_bptt_steps() > 0 || model.min_train_loops() > 0;
+  if (has_loop_ext) {
+    if (!ofs.write(kLoopExtensionMagic, sizeof(kLoopExtensionMagic) - 1)
+             .good() ||
+        !WriteInt(ofs, kLoopExtensionVersion) ||
+        !WriteInt(ofs, model.loop_num()) ||
+        !WriteInt(ofs, model.loop_inject_input() ? 1 : 0) ||
+        !WriteInt(ofs, model.truncated_bptt_steps()) ||
+        !WriteInt(ofs, model.min_train_loops())) {
+      ofs.close();
+      return EXPORT_ERROR;
+    }
+  }
 
   ofs.close();
   return SUCCESS;
@@ -288,8 +305,32 @@ MiniTransformerLMLoader::ImportModelFromFile(MiniTransformerLM &model,
       }
     }
     if (ifs.peek() != std::char_traits<char>::eof()) {
-      ifs.close();
-      return INPORT_ERROR;
+      char loop_magic[sizeof(kLoopExtensionMagic) - 1] = {};
+      int loop_version = 0;
+      int loop_num = 1;
+      int loop_inject_input = 1;
+      int truncated_bptt = 0;
+      int min_train_loops = 0;
+      if (!ifs.read(loop_magic, sizeof(loop_magic)).good() ||
+          std::memcmp(loop_magic, kLoopExtensionMagic, sizeof(loop_magic)) !=
+              0 ||
+          !ReadInt(ifs, loop_version) || loop_version != kLoopExtensionVersion ||
+          !ReadInt(ifs, loop_num) || loop_num < 1 ||
+          !ReadInt(ifs, loop_inject_input) ||
+          (loop_inject_input != 0 && loop_inject_input != 1) ||
+          !ReadInt(ifs, truncated_bptt) || truncated_bptt < 0 ||
+          !ReadInt(ifs, min_train_loops) || min_train_loops < 0) {
+        ifs.close();
+        return INPORT_ERROR;
+      }
+      candidate.set_loop_num(loop_num);
+      candidate.set_loop_inject_input(loop_inject_input != 0);
+      candidate.set_truncated_bptt_steps(truncated_bptt);
+      candidate.set_min_train_loops(min_train_loops);
+      if (ifs.peek() != std::char_traits<char>::eof()) {
+        ifs.close();
+        return INPORT_ERROR;
+      }
     }
   }
 
