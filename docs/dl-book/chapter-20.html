@@ -1691,6 +1691,21 @@ loss = Σ target_mask[t+1] * CrossEntropy(logits[t], tokens[t+1]) <b class="cw-t
           <div data-lab="loop-gpu-theater"></div>
           <p class="figure__cap">Colab T4 GPU 真实测试结果（1,024 张未见随机置换图）：1 层 Loop（15.8 万参数）在 <code>H=1..12</code> 全线 100.0%，3.4× 参数的 4 层普通模型（53.9 万参数）在 <code>H=9..12</code> 跌至 13%–24%。</p>
         </div>
+        <div class="callout callout--note reveal">
+          <span class="callout__title">本仓库 C++ 真代码 &amp; 三国语料实测对照</span>
+          <p>
+            仓库的 <code>src/deeplearning/transformer/transformer_decoder.cpp</code> 已原生实现 <strong>Looped Transformer</strong>
+            (<code>ForwardLooped</code> 支持每圈 <code>x_embed</code> 注入与 <code>Δh</code> 收敛早停;<code>BackwardAccumulate</code> 用激活重计算完成精确共享权重 BPTT,支持截断反传与随机圈数训练,双精度数值梯度校验误差 &lt; 10<sup>−8</sup>)。
+            配套提供 <code>./bin/looped_transformer</code> 指针追踪 + Logit Lens 演示,并在 <code>./bin/mini_lm</code> 加入了 <code>--loop-num</code> 与 <code>eval</code> 子命令(详见仓库 <code>docs/looped-transformer-demo.md</code>)。
+          </p>
+          <p>
+            我们直接拿本仓库 C++ <code>mini_lm</code> 在<strong>《三国演义》</strong>语料(同配置 <code>d=32, ffn=128, ctx=16</code>)上实测了 Standard 与 Looped 的差距,结果非常诚实地印证了上面的权衡:
+          </p>
+          <ul>
+            <li><strong>12 万字大样本(非过拟合区,5 轮)</strong>:<code>Standard 1L (K=1)</code> 未见验证集 PPL 为 <strong>219.6</strong>,略优于同参数的 <code>Looped 1L × 2</code>(230.4)与 <code>Looped 1L × 3</code>(229.4)——说明在吃搭配记忆的纯语言建模上,循环确实“零知识扩容”;不过同样有效深度 3 下,<code>Looped 1L × 3</code> 靠每圈输入注入大幅领先难以收敛的 3 层 Post-LN <code>Standard 3L</code>(349.6)。</li>
+            <li><strong>2.4 万字小样本(过拟合区,10 轮)</strong>:<code>Standard 1L</code> 训练集背到 PPL 29.7、验证集反弹到 601.9;同参数的 <code>Looped 1L × 3</code> 因权重共享自带正则化,验证集 PPL 压低到 <strong>481.5</strong>(降约 20%)。</li>
+          </ul>
+        </div>
 
         <h3>多模态:不只吃文字</h3>
         <p>
